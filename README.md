@@ -1,131 +1,142 @@
-# 🛒 FlowPOS
+# 🛒 سريع (FlowPOS)
 
-نظام كاشير متكامل للسوبرماركت مع واجهة React حديثة للديسكتوب والجوال ودعم مسح الباركود عبر الجوال.
+[![CI](https://github.com/Mhmdsalha/saree3-pos-project/actions/workflows/ci.yml/badge.svg)](https://github.com/Mhmdsalha/saree3-pos-project/actions/workflows/ci.yml)
 
----
+نظام نقطة بيع متكامل للسوبرماركت: كاشير، مخزون، مشتريات، مرتجعات، ديون، تقارير، واقتراح شراء مبني على توقع المبيعات.
+يعمل على جهاز المتجر نفسه بلا إنترنت، والجوال يتحول إلى قارئ باركود عبر شبكة الواي فاي.
 
-## 📁 هيكل المشروع
+## المميزات
+
+| القسم | ماذا يقدّم |
+|---|---|
+| **الكاشير** | بيع بالباركود أو البحث، منتجات موزونة، فواتير معلّقة، بيع آجل، خصم بحد أقصى للكاشير، وحفظ الفواتير عند انقطاع الاتصال بالسيرفر ومزامنتها لاحقاً |
+| **الجوال كقارئ** | يُربط برمز QR يُستخدم مرة واحدة، وصلاحيته قراءة المنتجات فقط |
+| **المخزون** | كل تغيير مسجل في دفتر حركات متوازن، دفعات وتواريخ انتهاء، جرد باعتماد |
+| **المشتريات** | مسودة تُعدَّل ثم تُؤكَّد؛ البضاعة تدخل المخزون عند التأكيد فقط |
+| **اقتراح الشراء** | ماذا ينفد قبل الطلبية القادمة، وكم تطلب من كل مورد ([كيف يعمل](#اقتراح-الشراء)) |
+| **المرتجعات والإلغاء** | مرتجع بنسبة الخصم الفعلية، وإلغاء فاتورة يعيد المخزون |
+| **التقارير** | لوحة مؤشرات، أداء الكاشيرين، الصلاحية، الحضور، وتصدير CSV |
+| **تيليجرام** (اختياري) | تنبيهات للمدير وإرسال الفواتير للعملاء |
+| **الأمان** | جلسات تُبطَل عند الخروج أو تغيير كلمة السر، سجل تدقيق، وحد لمحاولات الدخول |
+
+## هيكل المشروع
 
 ```
-supermarket-pos/
-├── backend/          ← Python FastAPI (السيرفر)
-└── frontend/         ← واجهة React للديسكتوب والجوال
+backend/     السيرفر: FastAPI + SQLAlchemy + SQLite
+  routers/       نقاط الـ API
+  services/      منطق العمل
+  alembic/       نسخ مخطط قاعدة البيانات
+  ai/semantic/   توثيق طبقة بيانات الـ AI
+  tests/
+frontend/    واجهة الكاشير والإدارة، وواجهة الجوال: React + TypeScript + Vite
+launcher/    تطبيق ويندوز (Tauri) يشغّل السيرفر ويعرض الواجهة
+docs/        خطة التطوير
 ```
 
----
+## التشغيل للتطوير
 
-## 🚀 تشغيل المشروع
+المتطلبات: ويندوز، Python 3.12 أو أحدث، Node.js 22.
 
-### 1. Backend
+**1. السيرفر**
 
-```bash
+```powershell
 cd backend
-pip install -r requirements.txt
-cp .env.example .env     # ثم ضع SECRET_KEY عشوائياً طويلاً
-python seed.py          # إنشاء المدير وبيانات أولية
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+python -m venv venv
+venv\Scripts\activate
+pip install -r requirements-dev.txt
+copy .env.example .env
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # ضع الناتج في SECRET_KEY داخل .env
+python seed.py
+uvicorn main:app --reload
 ```
 
-**بيانات الدخول الأولية:**
-- المستخدم: `admin`
-- كلمة السر: يولّدها `seed.py` عشوائياً ويعرضها مرة واحدة، أو تحددها بمتغير البيئة `ADMIN_PASSWORD`
+`seed.py` ينشئ المستخدم `admin` ويعرض كلمة سره العشوائية **مرة واحدة**. لتحديدها بنفسك اضبط `ADMIN_PASSWORD` قبل تشغيله.
 
-### 2. Frontend React
+**2. الواجهة**
 
-```bash
+```powershell
 cd frontend
-npm install
-npm run dev
+npm ci
+npm run build
 ```
 
-أو بعد البناء من الـ backend:
+افتح `http://localhost:8000/frontend-react/`، واكتب في خانة عنوان السيرفر `http://localhost:8000`. توثيق الـ API التفاعلي على
+`http://localhost:8000/docs`.
 
-- الديسكتوب: `/frontend-react/`
-- الجوال: `/mobile-react/`
+أثناء تعديل الواجهة شغّل `npm run dev` وافتح `http://localhost:3001/frontend-react/` لترى التغييرات فوراً.
 
----
+**3. بيانات تجريبية** (لا تلمس قاعدتك)
 
-## 📱 ربط الجوال بالديسكتوب
+```powershell
+cd backend
+python scripts/generate_demo_data.py      # ينشئ demo.db: متجر كامل بمبيعات 120 يوماً
+$env:DATABASE_URL="sqlite:///./demo.db"; uvicorn main:app
+```
 
-1. شغّل البيكند على الحاسوب
-2. افتح واجهة الديسكتوب وسجّل دخول
-3. ستجد QR Code تلقائي في قسم الفاتورة
-4. افتح التطبيق على الجوال وصوّر الـ QR
-5. الجوال متصل الآن ✅
+حسابات الدخول في `demo.db.credentials.txt`.
 
----
+## بناء تطبيق ويندوز
 
-## 👤 الأدوار والصلاحيات
+يحتاج [Rust](https://rustup.rs)، والبيئة الافتراضية في `backend\venv` بالضبط مع PyInstaller:
+
+```powershell
+backend\venv\Scripts\pip install pyinstaller
+cd frontend; npm ci; npm run build
+cd ..\launcher; npm ci; npm run tauri build
+```
+
+التطبيق يشغّل السيرفر عبر HTTPS بشهادة محلية، لأن كاميرا الجوال لا تعمل في المتصفح بدونها. لربط جوال لأول مرة افتح
+`/install-ca` من متصفح الجوال لتثبيت الشهادة، ثم امسح رمز QR من شاشة الكاشير.
+
+## الأدوار
 
 | الدور | الصلاحيات |
-|-------|-----------|
-| admin | كل الصلاحيات |
-| supervisor | تعديل أسعار، تقارير، إلغاء فواتير |
-| cashier | فتح فواتير ومسح باركود فقط |
+|---|---|
+| `admin` | كل شيء، ومنه إدارة المستخدمين وسجل التدقيق |
+| `supervisor` | المنتجات والمخزون والمشتريات والتقارير، إلغاء الفواتير، والخصومات والمرتجعات فوق حد الكاشير |
+| `cashier` | البيع والمرتجعات ضمن الحدود المسموحة |
 
----
+الحدود وبقية الإعدادات في [`backend/.env.example`](backend/.env.example): `CASHIER_MAX_DISCOUNT_PERCENT` و`RETURN_WINDOW_DAYS`
+و`RETURN_SUPERVISOR_THRESHOLD`.
 
-## ⚡ التقنيات المستخدمة
+## اقتراح الشراء
 
-| الطبقة | التقنية |
-|--------|---------|
-| Backend | Python 3.12 + FastAPI + SQLAlchemy |
-| Database | SQLite (للتطوير) / PostgreSQL (للإنتاج) |
-| Real-time | WebSocket مدمج |
-| Auth | JWT + bcrypt |
-| Frontend | React + Vite + TanStack Query |
-| Mobile Scanner | Web APIs + Quagga2 + BarcodeDetector |
-| Fonts | Cairo (Google Fonts) |
+صفحة **اقتراح الشراء** تجيب: ما الذي سينفد قبل وصول الطلبية القادمة؟ تحدد كل كم يوم تطلب وكم يستغرق التوصيل، فتظهر لكل
+مورد قائمة بالكميات. عدّلها واحفظها كمسودة شراء؛ لا شيء يُطلب أو يدخل المخزون تلقائياً.
 
----
+- **التوقع** = مستوى بيع المنتج (الأيام الأحدث أثقل) × نمط يوم الأسبوع. المنتج البطيء يستعير نمط قسمه.
+- **أيام نفاد المخزون ليست طلباً صفرياً**، وكذلك الأيام التي لم يبع فيها المتجر شيئاً.
+- **مخزون الأمان** مُعاير من أخطاء التوقع السابقة في متجرك، وهدفه أن يكفي في 95% من الحالات.
+- **الدقة تُقاس في كل مرة**: يتوقع النظام آخر أسبوعين كأنه لا يعرفهما، ويقارن نفسه بمتوسط آخر 28 يوماً لنفس يوم الأسبوع.
+  إن لم يتفوق استخدم المتوسط، والرقم معروض في الصفحة.
+- منتج له أقل من 14 يوم بيع يظهر ببيانات غير كافية بدل رقم مضلل.
 
-## 🔧 المتغيرات البيئية
+على ثلاثة متاجر تجريبية كان خطأ التوقع الأسبوعي لكل منتج 26.5% و44.8% و21.6%، مقابل 27.8% و46.5% و23.0% للمتوسط البسيط.
+البيانات مولّدة، فالرقم الذي يهم هو ما تعرضه الصفحة على بياناتك.
 
-```env
-DATABASE_URL=sqlite:///./supermarket.db
-SECRET_KEY=            # إلزامي: python -c "import secrets; print(secrets.token_urlsafe(48))"
-```
+## قواعد لمن يعدّل الكود
 
-القائمة الكاملة مع حدود خصم الكاشير والمرتجعات في [`backend/.env.example`](backend/.env.example).
+- **المخطط مصدره الوحيد Alembic.** عند الإقلاع تُرقّى القاعدة تلقائياً بعد نسخة احتياطية في مجلد `backups` بجانبها، وإن فشلت
+  الترقية تُستعاد النسخة ويتوقف الإقلاع. أي تعديل على `models.py` يحتاج `alembic revision --autogenerate -m "..."` ثم
+  `alembic check`.
+- **المخزون لا يُكتب مباشرة**؛ كل تغيير يمر بـ `stock_movements`، ويُفحص توازنه عبر `GET /inventory/ledger-check`.
+- **`business_date`** هو يوم العمل بتوقيت المتجر، و`created_at` بتوقيت UTC. التقارير اليومية تعتمد الأول.
+- **الـ AI يقرأ من الـ views فقط**، وهي موثقة في [`schema_doc.md`](backend/ai/semantic/schema_doc.md).
+- قاعدة البيانات SQLite. الـ views تستخدم دوالها الخاصة، فلا يعمل النظام على PostgreSQL حالياً.
 
----
+## الاختبارات
 
-## 🗄️ قاعدة البيانات والترقيات
-
-- المخطط مصدره الوحيد Alembic (`backend/alembic/versions`). عند الإقلاع تُرقّى القاعدة تلقائياً بعد نسخة احتياطية في
-  مجلد `backups` بجانبها، وإن فشلت الترقية تُستعاد النسخة ويتوقف الإقلاع.
-- أي تعديل على `models.py` يحتاج migration جديدة: `alembic revision --autogenerate -m "..."` ثم `alembic check`.
-- المخزون لا يُكتب مباشرة: كل تغيير يمر بـ `stock_movements`، ويُفحص عبر `GET /inventory/ledger-check`.
-
-## 🧪 الاختبارات والبيانات التجريبية
-
-```bash
+```powershell
 cd backend
-pip install -r requirements-dev.txt
-ruff check . && pytest -q
-python scripts/generate_demo_data.py     # demo.db: 120 يوماً من المبيعات، لا تلمس قاعدتك
+ruff check .
+pytest -q
+
+cd ..\frontend
+npm run build
 ```
 
-طبقة بيانات الـ AI موثقة في [`backend/ai/semantic/schema_doc.md`](backend/ai/semantic/schema_doc.md).
+نفس الفحوص تعمل على GitHub مع كل Pull Request، والسيرفر يُختبر على ويندوز لأن حماية الرخصة تستخدم الـ Registry.
 
----
+## خطة التطوير
 
-## 📊 API Endpoints
-
-| Method | Path | الوصف |
-|--------|------|-------|
-| POST | /auth/login | تسجيل دخول |
-| GET | /products | قائمة المنتجات |
-| GET | /products/barcode/{code} | بحث بالباركود |
-| POST | /products | إضافة منتج |
-| PUT | /products/{id} | تعديل منتج |
-| GET | /users | قائمة المستخدمين |
-| POST | /users | إضافة مستخدم |
-| POST | /sessions/open | فتح جلسة |
-| POST | /sessions/close | إغلاق جلسة |
-| POST | /invoices | حفظ فاتورة |
-| GET | /invoices | قائمة الفواتير |
-| GET | /reports/daily | تقرير اليوم |
-| WS | /ws/{token} | WebSocket للمزامنة |
-
----
+المراحل 0 إلى 3 منجزة، والتالية كشف الحركات غير المعتادة ثم «اسأل بياناتك». التفاصيل في [`docs/ROADMAP.md`](docs/ROADMAP.md).

@@ -34,6 +34,8 @@ import type { ProductAlertsReport } from '@/types/api'
 
 const ReportsPage = lazy(() => import('@/features/reports/reports-page').then((module) => ({ default: module.ReportsPage })))
 
+const ForecastPage = lazy(() => import('@/features/forecast/forecast-page').then((module) => ({ default: module.ForecastPage })))
+
 type AppShellProps = {
   activeView: AppView
   session: StoredSession
@@ -46,6 +48,7 @@ const pageTitles: Record<AppView, { title: string; subtitle: string }> = {
   products: { title: 'المنتجات', subtitle: 'إدارة بيانات الأصناف الأساسية بشكل مباشر.' },
   suppliers: { title: 'الموردون', subtitle: 'متابعة الموردين وربطهم بالمشتريات.' },
   purchases: { title: 'المشتريات', subtitle: 'تسجيل الشراء وتحديث المخزون من نفس النظام.' },
+  forecast: { title: 'اقتراح الشراء', subtitle: 'ماذا ينفد قبل الطلبية القادمة، وكم تطلب من كل مورد.' },
   inventory: { title: 'المخزون', subtitle: 'الرصيد والحركات والجرد في شاشة واحدة.' },
   returns: { title: 'المرتجعات', subtitle: 'إرجاع آمن مرتبط بالفواتير والمخزون.' },
   invoices: { title: 'الفواتير', subtitle: 'مراجعة الفواتير والبحث فيها بسهولة.' },
@@ -282,6 +285,10 @@ function AppShellContent({ activeView, session, onLogout, onViewChange }: AppShe
                     <SuppliersPage />
                   ) : activeView === 'purchases' ? (
                     <PurchasesPage />
+                  ) : activeView === 'forecast' ? (
+                    <Suspense fallback={<PanelLoadingState label="جارٍ تحميل اقتراح الشراء..." />}>
+                      <ForecastPage onOpenPurchases={() => onViewChange('purchases')} />
+                    </Suspense>
                   ) : activeView === 'inventory' ? (
                     <InventoryPage onOpenExpiry={() => onViewChange('expiry')} />
                   ) : activeView === 'returns' ? (

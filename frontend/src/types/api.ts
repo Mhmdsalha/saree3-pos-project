@@ -697,3 +697,59 @@ export type ReportsDashboardResponse = {
     payment_methods: ReportsDashboardPaymentMethodPoint[]
   }
 }
+
+export type ReplenishmentBaseItem = {
+  product_id: number
+  name: string
+  barcode: string | null
+  unit: string
+  stock: number
+  min_stock: number
+  on_order: number
+}
+
+export type ReplenishmentItem = ReplenishmentBaseItem & {
+  daily_demand: number
+  next_7_days: number
+  days_left: number | null
+  urgency: 'out' | 'critical' | 'soon'
+  suggested_quantity: number
+  unit_cost: number
+  cost: number
+}
+
+export type ReplenishmentSupplier = {
+  supplier_id: number | null
+  supplier_name: string | null
+  urgent: number
+  cost: number
+  items: ReplenishmentItem[]
+}
+
+export type ReplenishmentReport = {
+  as_of: string
+  lead_days: number
+  order_every_days: number
+  counts: { order: number; ok: number; insufficient_data: number; no_demand: number }
+  total_cost: number
+  accuracy: {
+    available: boolean
+    model: 'weekday_level' | 'weekday_average'
+    model_error_percent: number | null
+    baseline_error_percent: number | null
+    products: number
+    test_days: number
+  }
+  suppliers: ReplenishmentSupplier[]
+  low_without_data: Array<ReplenishmentBaseItem & { observed_days: number }>
+}
+
+export type ProductForecast = {
+  product_id: number
+  name: string
+  unit: string
+  sufficient: boolean
+  observed_days: number
+  history: Array<{ date: string; sold: number; stockout: boolean; closed: boolean }>
+  forecast: Array<{ date: string; expected: number }>
+}

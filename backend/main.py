@@ -91,6 +91,7 @@ from routers.customers import router as customers_router
 from routers.system_settings import router as system_settings_router
 from routers.launcher import router as launcher_router
 from routers.audit import router as audit_router
+from routers.forecast import router as forecast_router
 
 # ── EAN-13 Validation ─────────────────────────────────────────────────────────
 def is_valid_ean13(barcode: str) -> bool:
@@ -536,6 +537,7 @@ app.include_router(customers_router)
 app.include_router(system_settings_router)
 app.include_router(launcher_router)
 app.include_router(audit_router)
+app.include_router(forecast_router)
 
 # ── Root & Network Info ───────────────────────────────────────────────────────
 @app.get("/")
