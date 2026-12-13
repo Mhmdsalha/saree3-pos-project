@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
-from threading import Lock
+from threading import Lock, Thread
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:  # pragma: no cover - optional dependency, validated through fallback behavior
@@ -18,6 +18,10 @@ _FALLBACK_OFFSET_HOURS = int(os.getenv("TZ_OFFSET_HOURS", "2"))
 DEFAULT_NTP_SERVERS = ("pool.ntp.org", "time.google.com", "time.cloudflare.com")
 _TRUSTED_TIME_CACHE_LOCK = Lock()
 _TRUSTED_TIME_CACHE: _TrustedTimeCache | None = None
+# متجر بلا إنترنت: لا نعيد السؤال قبل مرور هذه المدة على آخر محاولة فاشلة
+_RETRY_AFTER_FAILURE_SECONDS = 60
+_LAST_FAILURE: tuple[float, str] | None = None
+_REFRESH_RUNNING = False
 
 
 @dataclass(frozen=True)
@@ -73,9 +77,10 @@ def local_business_date(value: datetime | None = None) -> date:
 
 
 def clear_trusted_time_cache() -> None:
-    global _TRUSTED_TIME_CACHE
+    global _TRUSTED_TIME_CACHE, _LAST_FAILURE
     with _TRUSTED_TIME_CACHE_LOCK:
         _TRUSTED_TIME_CACHE = None
+        _LAST_FAILURE = None
 
 
 def _trusted_time_enabled() -> bool:
@@ -172,7 +177,58 @@ def _snapshot_from_cache() -> TrustedTimeSnapshot | None:
     )
 
 
+def _refresh_trusted_time() -> TrustedTimeSnapshot | None:
+    """يسأل خوادم الوقت (قد يستغرق ثواني بلا إنترنت) ويحفظ النتيجة، نجاحاً كانت أم فشلاً."""
+    global _TRUSTED_TIME_CACHE, _LAST_FAILURE
+    try:
+        snapshot = _query_ntp_snapshot()
+    except Exception as exc:
+        with _TRUSTED_TIME_CACHE_LOCK:
+            _LAST_FAILURE = (time.monotonic(), str(exc))
+        return None
+    with _TRUSTED_TIME_CACHE_LOCK:
+        _TRUSTED_TIME_CACHE = _TrustedTimeCache(snapshot=snapshot, monotonic_at=time.monotonic())
+        _LAST_FAILURE = None
+    return snapshot
+
+
+def _refresh_in_background() -> None:
+    global _REFRESH_RUNNING
+    with _TRUSTED_TIME_CACHE_LOCK:
+        if _REFRESH_RUNNING:
+            return
+        if _LAST_FAILURE and time.monotonic() - _LAST_FAILURE[0] < _RETRY_AFTER_FAILURE_SECONDS:
+            return
+        _REFRESH_RUNNING = True
+
+    def run() -> None:
+        global _REFRESH_RUNNING
+        try:
+            _refresh_trusted_time()
+        finally:
+            with _TRUSTED_TIME_CACHE_LOCK:
+                _REFRESH_RUNNING = False
+
+    Thread(target=run, name="trusted-time-refresh", daemon=True).start()
+
+
+def _last_known_time() -> TrustedTimeSnapshot:
+    """آخر وقت موثوق محسوباً بساعة لا تتأثر بتغيير ساعة الجهاز، أو ساعة الجهاز إن لم يوجد."""
+    failure = _LAST_FAILURE
+    reason = failure[1] if failure else "refresh_pending"
+    cached = _snapshot_from_cache()
+    if cached and cached.trusted:
+        return replace(cached, source="ntp_cache", reason=f"ntp_refresh_failed:{reason}" if failure else cached.reason)
+    return _build_trusted_snapshot(
+        utc_value=datetime.now(timezone.utc),
+        source="local_fallback",
+        trusted=False,
+        reason=f"ntp_unavailable:{reason}",
+    )
+
+
 def trusted_utc_now(force_refresh: bool = False) -> TrustedTimeSnapshot:
+    """الوقت الموثوق للرخصة. يُستدعى داخل الطلبات، فلا ينتظر الشبكة إلا عند التفعيل وأول استدعاء بعد التشغيل."""
     if not _trusted_time_enabled():
         return _build_trusted_snapshot(
             utc_value=datetime.now(timezone.utc),
@@ -181,36 +237,16 @@ def trusted_utc_now(force_refresh: bool = False) -> TrustedTimeSnapshot:
             reason="trusted_time_disabled",
         )
 
-    cached = None if force_refresh else _snapshot_from_cache()
-    cache_ttl_seconds = _trusted_time_cache_seconds()
-    if cached and (cache_ttl_seconds <= 0 or (datetime.now(timezone.utc).replace(tzinfo=None) - cached.fetched_at).total_seconds() <= cache_ttl_seconds):
+    cached = _snapshot_from_cache()
+    if force_refresh or (cached is None and _LAST_FAILURE is None):
+        return _refresh_trusted_time() or _last_known_time()
+
+    ttl = _trusted_time_cache_seconds()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if cached and (ttl <= 0 or (now - cached.fetched_at).total_seconds() <= ttl):
         return cached
-
-    try:
-        snapshot = _query_ntp_snapshot()
-    except Exception as exc:
-        cached = _snapshot_from_cache()
-        if cached and cached.trusted:
-            return TrustedTimeSnapshot(
-                utc_now=cached.utc_now,
-                source="ntp_cache",
-                trusted=True,
-                reason=f"ntp_refresh_failed:{exc}",
-                server=cached.server,
-                offset_seconds=cached.offset_seconds,
-                fetched_at=cached.fetched_at,
-            )
-        return _build_trusted_snapshot(
-            utc_value=datetime.now(timezone.utc),
-            source="local_fallback",
-            trusted=False,
-            reason=f"ntp_unavailable:{exc}",
-        )
-
-    with _TRUSTED_TIME_CACHE_LOCK:
-        global _TRUSTED_TIME_CACHE
-        _TRUSTED_TIME_CACHE = _TrustedTimeCache(snapshot=snapshot, monotonic_at=time.monotonic())
-    return snapshot
+    _refresh_in_background()
+    return _last_known_time()
 
 
 def to_local(value: datetime | None) -> datetime | None:
