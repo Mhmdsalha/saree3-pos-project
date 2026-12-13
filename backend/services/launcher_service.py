@@ -10,7 +10,7 @@ from sqlalchemy import select, func as sqlfunc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_password_hash
-from models import Category, Invoice, Product, StoreProfile, SystemSetting, User
+from models import Category, Invoice, Product, StoreProfile, User
 from services.license_service import (
     activate_license,
     build_activation_request_url,
@@ -645,25 +645,25 @@ async def activate_store_telegram_link(
         db,
         key=_scoped_store_setting_key(TELEGRAM_ENABLED_KEY, store.store_id),
         value="true",
-        description="ØªÙØ¹ÙŠÙ„ ØªÙƒØ§Ù…Ù„ ØªÙŠÙ„ÙŠØ¬Ø±Ø§Ù… Ø¨Ø¹Ø¯ Ø±Ø¨Ø· Ø§Ù„Ù…ØªØ¬Ø± Ù…Ø¹ Ø§Ù„Ø¨ÙˆØª",
+        description="تفعيل تكامل تيليجرام بعد ربط المتجر مع البوت",
     )
     await upsert_system_setting(
         db,
         key=_scoped_store_setting_key(TELEGRAM_STORE_CHAT_ID_KEY, store.store_id),
         value=str(chat_id or "").strip(),
-        description="Ù…Ø¹Ø±Ù Ù…Ø­Ø§Ø¯Ø«Ø© ØªÙŠÙ„ÙŠØ¬Ø±Ø§Ù… Ø§Ù„Ù…Ø±ØªØ¨Ø·Ø© Ø¨Ø§Ù„Ù…ØªØ¬Ø±",
+        description="معرف محادثة تيليجرام المرتبطة بالمتجر",
     )
     await upsert_system_setting(
         db,
         key=_scoped_store_setting_key(TELEGRAM_STORE_USERNAME_KEY, store.store_id),
         value=str(telegram_username or "").strip(),
-        description="Ø§Ø³Ù… Ù…Ø³ØªØ®Ø¯Ù… ØªÙŠÙ„ÙŠØ¬Ø±Ø§Ù… Ø§Ù„Ø°ÙŠ Ø±Ø¨Ø· Ø§Ù„Ù…ØªØ¬Ø±",
+        description="اسم مستخدم تيليجرام الذي ربط المتجر",
     )
     await upsert_system_setting(
         db,
         key=_scoped_store_setting_key(TELEGRAM_STORE_LINKED_AT_KEY, store.store_id),
         value=utc_now().isoformat(),
-        description="ÙˆÙ‚Øª Ø±Ø¨Ø· Ø§Ù„Ù…ØªØ¬Ø± Ù…Ø¹ Ø¨ÙˆØª ØªÙŠÙ„ÙŠØ¬Ø±Ø§Ù…",
+        description="وقت ربط المتجر مع بوت تيليجرام",
     )
     await db.commit()
 

@@ -234,7 +234,7 @@ export function UsersPage() {
             <Input placeholder="الاسم الكامل" value={formState.name} onChange={(event) => setFormState((current) => ({ ...current, name: event.target.value }))} />
             <Input placeholder="اسم المستخدم" value={formState.username} disabled={Boolean(formState.id)} onChange={(event) => setFormState((current) => ({ ...current, username: event.target.value }))} />
             <Input placeholder="رقم الموبايل" value={formState.phone} onChange={(event) => setFormState((current) => ({ ...current, phone: event.target.value }))} />
-            <Input placeholder={formState.id ? 'كلمة السر الجديدة (اختياري)' : 'كلمة السر'} type="password" value={formState.password} onChange={(event) => setFormState((current) => ({ ...current, password: event.target.value }))} />
+            <Input placeholder={formState.id ? 'كلمة السر الجديدة (اختياري، 8 أحرف على الأقل)' : 'كلمة السر (8 أحرف على الأقل)'} type="password" value={formState.password} onChange={(event) => setFormState((current) => ({ ...current, password: event.target.value }))} />
             <Input placeholder="رقم الكاشير" type="number" value={formState.cashier_number} onChange={(event) => setFormState((current) => ({ ...current, cashier_number: event.target.value }))} />
             <select className="h-12 rounded-2xl border border-[var(--line)] bg-white px-4" value={formState.role} onChange={(event) => setFormState((current) => ({ ...current, role: event.target.value as UserRole }))}>
               <option value="cashier">كاشير</option>

@@ -58,6 +58,8 @@ export function InvoicesPage() {
   const [status, setStatus] = useState<InvoiceStatusFilter>('all')
   const [payment, setPayment] = useState<PaymentMethodFilter>('all')
   const [cashierId, setCashierId] = useState('')
+  const [cancelTarget, setCancelTarget] = useState<number | null>(null)
+  const [cancelReason, setCancelReason] = useState('')
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<number | null>(null)
   const deferredSearch = useDeferredValue(search)
 
@@ -112,6 +114,18 @@ export function InvoicesPage() {
     onError: (error: Error) => {
       publishNotice(error.message, 'error')
     },
+  })
+
+  const cancelInvoiceMutation = useMutation({
+    mutationFn: async ({ invoiceId, reason }: { invoiceId: number; reason: string }) =>
+      apiRequest(`/invoices/${invoiceId}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) }),
+    onSuccess: (_result, { invoiceId }) => {
+      setCancelTarget(null)
+      setCancelReason('')
+      publishNotice(`تم إلغاء الفاتورة #${invoiceId} وإعادة بضاعتها إلى المخزون`, 'success')
+      void queryClient.invalidateQueries()
+    },
+    onError: (error) => publishNotice(error instanceof Error ? error.message : 'تعذر إلغاء الفاتورة', 'error'),
   })
 
   const sendTelegramPdfMutation = useMutation({
@@ -446,11 +460,43 @@ export function InvoicesPage() {
                   {markPaidMutation.isPending ? 'جارٍ التحديث...' : 'تعليم كمدفوعة'}
                 </Button>
               ) : null}
+              {isAdminView && invoiceDetailQuery.data && !invoiceDetailQuery.data.is_cancelled && !invoiceDetailQuery.data.returned_amount ? (
+                <Button type="button" variant="secondary" onClick={() => setCancelTarget(invoiceDetailQuery.data!.id)}>
+                  إلغاء الفاتورة
+                </Button>
+              ) : null}
               <Button type="button" variant="secondary" onClick={() => setSelectedInvoiceId(null)}>
                 إغلاق
               </Button>
             </div>
           </div>
+
+          {cancelTarget !== null && cancelTarget === selectedInvoiceId ? (
+            <Card className="rounded-[20px] border-red-200 bg-red-50 p-4 shadow-none">
+              <label htmlFor="cancel-invoice-reason" className="text-sm font-bold text-red-800">
+                سبب إلغاء الفاتورة (يُحفظ في سجل التدقيق، ولا يمكن التراجع عن الإلغاء)
+              </label>
+              <div className="mt-3 flex gap-2">
+                <Input
+                  id="cancel-invoice-reason"
+                  value={cancelReason}
+                  maxLength={500}
+                  placeholder="مثال: أُدخلت الفاتورة مرتين"
+                  onChange={(event) => setCancelReason(event.target.value)}
+                />
+                <Button
+                  type="button"
+                  disabled={cancelReason.trim().length < 3 || cancelInvoiceMutation.isPending}
+                  onClick={() => cancelInvoiceMutation.mutate({ invoiceId: cancelTarget, reason: cancelReason.trim() })}
+                >
+                  {cancelInvoiceMutation.isPending ? 'جارٍ الإلغاء...' : 'تأكيد الإلغاء'}
+                </Button>
+                <Button type="button" variant="secondary" onClick={() => setCancelTarget(null)}>
+                  تراجع
+                </Button>
+              </div>
+            </Card>
+          ) : null}
 
           <div className="grid grid-cols-4 gap-3">
             <SummaryCard title="طريقة الدفع" value={paymentMethodLabel(invoiceDetailQuery.data?.payment_method)} compact />

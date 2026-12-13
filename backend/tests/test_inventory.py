@@ -1,7 +1,6 @@
 import pytest
-from sqlalchemy import select
 
-from models import Product, StockMovement, Supplier
+from models import Product
 
 
 async def _create_product(db, *, name, barcode, stock, buy_price=5.0, price=10.0, min_stock=5):

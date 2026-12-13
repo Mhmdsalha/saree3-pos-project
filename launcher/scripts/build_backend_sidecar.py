@@ -108,6 +108,11 @@ def main() -> None:
         f"{frontend_dist};frontend/dist",
         "--add-data",
         f"{backend_dir / 'assets'};assets",
+        # تُطبَّق الـ migrations عند الإقلاع، فيجب أن تُشحن مع الـ sidecar
+        "--add-data",
+        f"{backend_dir / 'alembic'};alembic_scripts",
+        "--collect-submodules",
+        "alembic",
         "--collect-all",
         "reportlab",
         "--collect-submodules",

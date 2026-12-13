@@ -1,5 +1,5 @@
 """router: /products/* and /categories/*"""
-from datetime import datetime, date, timedelta
+from datetime import date, timedelta
 import random
 import re
 
@@ -21,8 +21,23 @@ from schemas import (
     ProductSetupCandidateOut,
     ProductUpdate,
 )
+from services import audit_service
+from services.inventory_service import change_product_stock, create_stock_movement, normalize_product_quantity, q3
 from services.launcher_service import ensure_store_categories, get_store_profile, supports_weighted_products
 from services.timezone_service import utc_now
+
+
+_AUDIT_FIELDS = ("name", "barcode", "price", "buy_price", "stock", "min_stock", "category_id", "is_active", "is_sellable")
+# null لهذه الحقول يعني "بدون تغيير": أعمدتها لا تقبل الفراغ أو لا معنى له فيها
+_NON_NULLABLE_FIELDS = ("name", "price", "buy_price", "stock", "min_stock", "unit", "is_active", "is_sellable", "is_weighted")
+
+
+def _audit_product_change(db: AsyncSession, user, product: Product, before: dict) -> None:
+    old, new = audit_service.changed(before, audit_service.snapshot(product, _AUDIT_FIELDS))
+    if new:
+        audit_service.record(
+            db, user_id=user.id, action="product.update", entity_type="product", entity_id=product.id, before=old, after=new,
+        )
 
 
 def is_valid_ean13(barcode: str) -> bool:
@@ -274,7 +289,7 @@ async def get_by_barcode(barcode: str, db: AsyncSession = Depends(get_db), _=Dep
 
 
 @router.post("", response_model=ProductOut)
-async def create_product(data: ProductCreate, db: AsyncSession = Depends(get_db), _=Depends(require_manager)):
+async def create_product(data: ProductCreate, db: AsyncSession = Depends(get_db), user=Depends(require_manager)):
     effective_is_weighted, effective_sell_without_barcode = await resolve_product_sale_mode(
         db,
         is_weighted=bool(data.is_weighted),
@@ -314,6 +329,15 @@ async def create_product(data: ProductCreate, db: AsyncSession = Depends(get_db)
         if extra and extra != primary_barcode:
             db.add(ProductBarcode(product_id=product.id, barcode=extra))
 
+    if q3(data.stock) > 0:
+        await create_stock_movement(
+            db, product_id=product.id, movement_type="opening_balance", quantity=data.stock, unit_cost=product.buy_price,
+            reference_type="manual", reference_id=None, created_by=user.id, reason="رصيد افتتاحي عند إضافة المنتج",
+        )
+    audit_service.record(
+        db, user_id=user.id, action="product.create", entity_type="product", entity_id=product.id,
+        after=audit_service.snapshot(product, _AUDIT_FIELDS),
+    )
     await db.commit()
     return (
         await db.execute(select(Product).where(Product.id == product.id).options(selectinload(Product.extra_barcodes)))
@@ -325,11 +349,12 @@ async def prepare_product_for_sale(
     product_id: int,
     data: ProductPrepareForSale,
     db: AsyncSession = Depends(get_db),
-    _=Depends(require_manager),
+    user=Depends(require_manager),
 ):
     product = (await db.execute(select(Product).where(Product.id == product_id, Product.is_active == True))).scalar_one_or_none()
     if not product:
         raise HTTPException(404, "الصنف المخزني غير موجود")
+    before = audit_service.snapshot(product, _AUDIT_FIELDS)
 
     effective_is_weighted, effective_sell_without_barcode = await resolve_product_sale_mode(
         db,
@@ -366,6 +391,7 @@ async def prepare_product_for_sale(
         await replace_extra_barcodes(db, product, data.extra_barcodes or [])
 
     product.updated_at = utc_now()
+    _audit_product_change(db, user, product, before)
     await db.commit()
     return (
         await db.execute(select(Product).where(Product.id == product.id).options(selectinload(Product.extra_barcodes)))
@@ -440,12 +466,19 @@ async def delete_product_barcode(product_id: int, barcode_id: int, db: AsyncSess
 
 
 @router.put("/{product_id}", response_model=ProductOut)
-async def update_product(product_id: int, data: ProductUpdate, db: AsyncSession = Depends(get_db), _=Depends(require_manager)):
+async def update_product(product_id: int, data: ProductUpdate, db: AsyncSession = Depends(get_db), user=Depends(require_manager)):
     product = (await db.execute(select(Product).where(Product.id == product_id))).scalar_one_or_none()
     if not product:
         raise HTTPException(404, "المنتج غير موجود")
 
-    payload = data.dict(exclude_unset=True)
+    payload = {
+        key: value
+        for key, value in data.model_dump(exclude_unset=True).items()
+        if value is not None or key not in _NON_NULLABLE_FIELDS
+    }
+    # المخزون لا يُكتب مباشرة أبداً: الفرق يُسجَّل كحركة تسوية
+    target_stock = payload.pop("stock", None)
+    before = audit_service.snapshot(product, _AUDIT_FIELDS)
     requested_is_weighted = bool(payload.get("is_weighted", product.is_weighted))
     requested_sell_without_barcode = bool(payload.get("sell_without_barcode", False))
     effective_is_weighted, effective_sell_without_barcode = await resolve_product_sale_mode(
@@ -465,7 +498,18 @@ async def update_product(product_id: int, data: ProductUpdate, db: AsyncSession 
         product.barcode = None
         await replace_extra_barcodes(db, product, [])
 
+    if target_stock is not None:
+        difference = normalize_product_quantity(product, target_stock) - q3(product.stock)
+        if difference:
+            await change_product_stock(db, product, abs(difference), difference > 0)
+            await create_stock_movement(
+                db, product_id=product.id, movement_type="adjustment_in" if difference > 0 else "adjustment_out",
+                quantity=abs(difference), unit_cost=product.buy_price, reference_type="manual", reference_id=None,
+                created_by=user.id, reason="تعديل يدوي للمخزون",
+            )
+
     product.updated_at = utc_now()
+    _audit_product_change(db, user, product, before)
     await db.commit()
     return (
         await db.execute(select(Product).where(Product.id == product.id).options(selectinload(Product.extra_barcodes)))
@@ -473,7 +517,7 @@ async def update_product(product_id: int, data: ProductUpdate, db: AsyncSession 
 
 
 @router.delete("/{product_id}")
-async def delete_product(product_id: int, db: AsyncSession = Depends(get_db), _=Depends(require_manager)):
+async def delete_product(product_id: int, db: AsyncSession = Depends(get_db), user=Depends(require_manager)):
     product = (await db.execute(select(Product).where(Product.id == product_id))).scalar_one_or_none()
     if not product:
         raise HTTPException(404, "المنتج غير موجود")
@@ -493,6 +537,10 @@ async def delete_product(product_id: int, db: AsyncSession = Depends(get_db), _=
         )
 
     product.is_active = False
+    audit_service.record(
+        db, user_id=user.id, action="product.delete", entity_type="product", entity_id=product.id,
+        before={"name": product.name, "barcode": product.barcode},
+    )
     extra_barcodes = (
         await db.execute(select(ProductBarcode).where(ProductBarcode.product_id == product_id))
     ).scalars().all()

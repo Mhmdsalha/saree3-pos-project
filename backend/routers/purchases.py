@@ -1,11 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
-from models import Purchase, PurchaseItem
+from models import Purchase
 from routers.deps import require_manager
 from schemas import PurchaseCreate, PurchaseUpdate
+from services import audit_service
 from services.purchase_service import confirm_purchase, create_purchase_draft, get_purchase, update_purchase_draft
 
 router = APIRouter(prefix="/purchases", tags=["purchases"])
@@ -107,8 +108,19 @@ async def cancel_purchase(purchase_id: int, db: AsyncSession = Depends(get_db), 
     purchase = await get_purchase(db, purchase_id)
     if not purchase:
         raise HTTPException(404, "فاتورة الشراء غير موجودة")
-    if purchase.status == "confirmed":
+    # الشرط داخل UPDATE نفسه: تأكيد متزامن لا ينتهي بفاتورة "ملغاة" دخلت بضاعتها المخزون
+    claimed = await db.execute(
+        update(Purchase)
+        .where(Purchase.id == purchase_id, Purchase.status != "confirmed")
+        .values(status="cancelled")
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
+        await db.rollback()
         raise HTTPException(400, "لا يمكن إلغاء فاتورة شراء مؤكدة")
-    purchase.status = "cancelled"
+    audit_service.record(
+        db, user_id=user.id, action="purchase.cancel", entity_type="purchase", entity_id=purchase_id,
+        before={"status": purchase.status, "total_amount": purchase.total_amount},
+    )
     await db.commit()
     return {"ok": True}

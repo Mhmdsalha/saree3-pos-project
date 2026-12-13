@@ -5,7 +5,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from calendar import monthrange
 
-from sqlalchemy import select, and_, or_
+from sqlalchemy import select, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import User, Session as CashierSession

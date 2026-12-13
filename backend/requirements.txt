@@ -5,6 +5,7 @@ uvicorn[standard]==0.30.6
 # ── Database ───────────────────────────────────────────────────────────────────
 sqlalchemy==2.0.35
 aiosqlite==0.20.0          # SQLite async (development/production حالياً)
+greenlet==3.1.1            # مطلوب لـ SQLAlchemy async (لا يُثبَّت تلقائياً على كل المنصات)
 # asyncpg==0.29.0          # فعّله عند الانتقال لـ PostgreSQL
 # psycopg2-binary==2.9.9   # فعّله عند الانتقال لـ PostgreSQL
 
@@ -14,6 +15,7 @@ alembic==1.13.3
 # ── Auth ───────────────────────────────────────────────────────────────────────
 PyJWT==2.9.0
 passlib[bcrypt]==1.7.4
+bcrypt==4.0.1              # passlib 1.7.4 لا يتوافق مع bcrypt>=4.1
 cryptography==46.0.5
 
 # ── API Utilities ──────────────────────────────────────────────────────────────
@@ -21,6 +23,7 @@ python-multipart==0.0.9
 pydantic==2.9.2
 httpx==0.27.2
 ntplib==0.4.0
+tzdata==2025.3             # قاعدة المناطق الزمنية على Windows (zoneinfo)
 
 # ── Background Tasks ───────────────────────────────────────────────────────────
 apscheduler==3.10.4

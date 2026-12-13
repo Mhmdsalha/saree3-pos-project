@@ -6,6 +6,7 @@ import {
   clearIntervalRef,
   clearTimerRef,
   payloadMatchesSession,
+  sendSocketAuth,
   WS_PING_INTERVAL_MS,
   WS_PONG_TIMEOUT_MS,
   WS_WATCHDOG_INTERVAL_MS,
@@ -81,6 +82,7 @@ export function useMobileSocket({
     let cancelled = false
     const sessionToken = session.sessionToken
     const serverUrl = session.serverUrl
+    const accessToken = session.token
     reconnectFailuresRef.current = 0
 
     const cleanup = () => {
@@ -136,6 +138,7 @@ export function useMobileSocket({
         lastSocketActivityRef.current = Date.now()
         reconnectFailuresRef.current = 0
         setConnection('connected')
+        sendSocketAuth(ws, accessToken)
         ws.send(JSON.stringify({ type: 'mobile_ready', session: sessionToken }))
         flushPendingBarcodesRef.current()
         clearTimerRef(reconnectTimerRef)
@@ -245,7 +248,7 @@ export function useMobileSocket({
       connectRef.current = null
       cleanup()
     }
-  }, [session?.serverUrl, session?.sessionToken])
+  }, [session?.serverUrl, session?.sessionToken, session?.token])
 
   return {
     connection,

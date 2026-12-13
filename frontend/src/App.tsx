@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { AppShell } from '@/components/layout/app-shell'
 import { ToastStack } from '@/components/ui/toast-stack'
 import { LoginPage } from '@/features/auth/login-page'
-import { getStoredUser, logoutStoredSession, type StoredSession } from '@/lib/auth'
+import { SESSION_EXPIRED_EVENT } from '@/lib/api-client'
+import { clearStoredSession, getStoredUser, logoutStoredSession, type StoredSession } from '@/lib/auth'
 import { useNoticeCenter } from '@/lib/notice-center'
 import { primeStorefrontBranding, STOREFRONT_UPDATED_EVENT } from '@/lib/storefront'
 import type { UserRole } from '@/types/api'
@@ -69,6 +70,18 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibility)
     }
   }, [])
+
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      // Several requests can fail at once; only the first one finds a stored session.
+      if (!getStoredUser()) return
+      clearStoredSession()
+      setSession(null)
+      pushNotice('انتهت الجلسة، سجّل الدخول من جديد للمتابعة.', 'warning')
+    }
+    window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired)
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired)
+  }, [pushNotice])
 
   const handleViewChange = (nextView: AppView, role?: UserRole) => {
     if (role === 'cashier' && ADMIN_ONLY_VIEWS.includes(nextView)) {

@@ -30,6 +30,8 @@ def test_issue_license_token_is_accepted_by_license_service(monkeypatch, tmp_pat
         private_key_b64=private_key_b64,
         store_id="store-admin-1",
         installation_id="inst-admin-script",
+        sequence_number=1,
+        subscription_term="lifetime",
         license_type="lifetime",
         plan="pro",
         issue_date="2026-05-02T12:00:00",
@@ -38,7 +40,7 @@ def test_issue_license_token_is_accepted_by_license_service(monkeypatch, tmp_pat
     payload = activate_license("store-admin-1", token)
     assert payload["license_status"] == "active"
     assert payload["license_type"] == "lifetime"
-    assert payload["plan"] == "pro"
+    assert payload["expires_at"] is None
 
 
 def test_generate_keypair_and_decode_token_payload():
@@ -50,6 +52,7 @@ def test_generate_keypair_and_decode_token_payload():
         private_key_b64=private_key_b64,
         store_id="store-admin-2",
         installation_id="inst-admin-2",
+        sequence_number=1,
         license_type="subscription",
         plan="advanced",
         issue_date="2026-05-02T15:30:00",
@@ -72,6 +75,7 @@ def test_subscription_term_preset_sets_expected_expiry():
         private_key_b64=private_key_b64,
         store_id="store-admin-3",
         installation_id="inst-admin-3",
+        sequence_number=1,
         subscription_term="quarterly",
         license_type="subscription",
         plan="commercial",

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { resolveWsOrigin } from '@/lib/api-client'
-import { clearIntervalRef, clearTimerRef, payloadMatchesSession, WS_PING_INTERVAL_MS } from '@/lib/ws-session'
+import { getStoredUser } from '@/lib/auth'
+import { clearIntervalRef, clearTimerRef, payloadMatchesSession, sendSocketAuth, WS_PING_INTERVAL_MS } from '@/lib/ws-session'
 
 type UseProductRequestSocketOptions = {
   enabled: boolean
@@ -41,6 +42,7 @@ export function useProductRequestSocket({ enabled, sessionToken }: UseProductReq
 
       ws.onopen = () => {
         if (wsRef.current !== ws) return
+        sendSocketAuth(ws, getStoredUser()?.token)
         ws.send(JSON.stringify({ type: 'desktop_ready', session: sessionToken }))
         clearTimerRef(reconnectTimerRef)
         clearIntervalRef(heartbeatRef)

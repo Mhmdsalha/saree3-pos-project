@@ -4,6 +4,8 @@
 import os
 # يجب أن يكون قبل أي import من المشروع
 os.environ.setdefault("DATABASE_URL", "sqlite:///./supermarket.db")
+# auth.py refuses to import without a strong SECRET_KEY; tests use a throwaway one.
+os.environ.setdefault("SECRET_KEY", "pytest-only-secret-key-not-for-production-0123456789")
 
 import pytest
 import pytest_asyncio
@@ -66,11 +68,13 @@ async def client(db):
     from database import get_db
 
     # import app هنا لتجنب circular imports
-    import sys, importlib
+    import sys
+    import importlib
     if "main_new" in sys.modules:
         app_module = sys.modules["main_new"]
     else:
-        import importlib.util, pathlib
+        import importlib.util
+        import pathlib
         # ابحث عن main_new.py أو main.py
         backend_dir = pathlib.Path(__file__).parent.parent
         for name in ("main_new", "main"):

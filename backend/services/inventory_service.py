@@ -4,12 +4,13 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.orm.attributes import set_committed_value
 
 from models import InvoiceItem, InvoiceItemBatchAllocation, Product, ProductBatch, StockMovement
-from services.timezone_service import local_day_range, utc_now
+from services.timezone_service import local_day_range, local_iso, utc_now
 
 
 def q3(value) -> Decimal:
@@ -50,19 +51,6 @@ def normalize_product_quantity(product: Product, quantity, *, label: str = "ال
     return normalized
 
 
-def set_product_stock_value(product: Product, value) -> None:
-    normalized = q3(value)
-    if product.is_weighted:
-        product.stock = float(normalized)
-        return
-
-    if normalized == normalized.to_integral_value():
-        product.stock = int(normalized)
-    else:
-        # Preserve any legacy fractional drift instead of truncating it silently.
-        product.stock = float(normalized)
-
-
 def serialize_product_quantity(product: Product, value):
     normalized = q3(value)
     if product.is_weighted or normalized != normalized.to_integral_value():
@@ -98,11 +86,66 @@ async def create_stock_movement(
     return movement
 
 
-def apply_quantity_to_product(product: Product, quantity, increase: bool):
-    current = q3(product.stock)
-    delta = normalize_product_quantity(product, quantity)
-    next_value = current + delta if increase else current - delta
-    set_product_stock_value(product, next_value)
+# حركات تُنقص المخزون؛ كل ما عداها يزيده. الكمية في stock_movements موجبة دائماً.
+OUTGOING_MOVEMENTS = ("sale", "adjustment_out", "writeoff")
+
+
+def signed_movement_quantity():
+    """تعبير SQL: الكمية بإشارتها، بحيث SUM(...) لكل منتج = products.stock."""
+    return case((StockMovement.movement_type.in_(OUTGOING_MOVEMENTS), -StockMovement.quantity), else_=StockMovement.quantity)
+
+
+async def change_product_stock(db: AsyncSession, product: Product, quantity, increase: bool) -> Decimal:
+    """يغيّر المخزون بأمر UPDATE ذري واحد، ويرفض النزول تحت الصفر.
+
+    القراءة ثم الحساب ثم الكتابة (الأسلوب السابق) تُضيع تحديثاً عند بيعتين متزامنتين
+    وتسمح ببيع أكثر من المتوفر. يجب استدعاء create_stock_movement بنفس الكمية في نفس الـ transaction.
+    """
+    amount = normalize_product_quantity(product, quantity)
+    current = func.coalesce(Product.stock, 0)
+    stmt = update(Product).where(Product.id == product.id)
+    if not increase:
+        stmt = stmt.where(func.round(current, 3) >= amount)
+    new_stock = (
+        await db.execute(
+            stmt.values(stock=func.round(current + (amount if increase else -amount), 3))
+            .returning(Product.stock)
+            .execution_options(synchronize_session=False)
+        )
+    ).scalar_one_or_none()
+    if new_stock is None:
+        available = (await db.execute(select(Product.stock).where(Product.id == product.id))).scalar_one_or_none()
+        raise HTTPException(
+            400,
+            f"مخزون '{product.name}' غير كافٍ — متوفر: {float(available or 0):g}، مطلوب: {float(amount):g}",
+        )
+    set_committed_value(product, "stock", q3(new_stock))
+    return q3(new_stock)
+
+
+async def ledger_mismatches(db: AsyncSession) -> list[dict]:
+    """منتجات لا يساوي مخزونها مجموع حركاتها. القائمة الفارغة هي الحالة السليمة."""
+    ledger = (
+        select(StockMovement.product_id, func.sum(signed_movement_quantity()).label("total"))
+        .group_by(StockMovement.product_id)
+        .subquery()
+    )
+    rows = (
+        await db.execute(
+            select(Product.id, Product.name, Product.stock, ledger.c.total).outerjoin(ledger, ledger.c.product_id == Product.id)
+        )
+    ).all()
+    return [
+        {
+            "product_id": row.id,
+            "product_name": row.name,
+            "stock": float(row.stock or 0),
+            "ledger": float(row.total or 0),
+            "difference": float(q3(row.stock) - q3(row.total)),
+        }
+        for row in rows
+        if q3(row.stock) != q3(row.total)
+    ]
 
 
 async def allocate_invoice_item_batches(
@@ -125,6 +168,7 @@ async def allocate_invoice_item_batches(
             select(ProductBatch)
             .where(ProductBatch.product_id == product.id, ProductBatch.available_quantity > 0)
             .order_by(ProductBatch.expiry_date.asc().nulls_last(), ProductBatch.received_at.asc(), ProductBatch.id.asc())
+            .execution_options(populate_existing=True)
         )
     ).scalars().all()
     if not batches:
@@ -184,6 +228,8 @@ async def restore_invoice_item_batches(
     created_by: int | None,
     unit_cost=None,
     reason: str | None = None,
+    movement_type: str = "sale_return",
+    reference_type: str = "return",
 ) -> bool:
     allocations = sorted(
         list(invoice_item.batch_allocations or []),
@@ -217,10 +263,10 @@ async def restore_invoice_item_batches(
             db,
             product_id=invoice_item.product_id,
             batch_id=batch.id,
-            movement_type="sale_return",
+            movement_type=movement_type,
             quantity=restored,
             unit_cost=unit_cost,
-            reference_type="return",
+            reference_type=reference_type,
             reference_id=reference_id,
             created_by=created_by,
             reason=reason,
@@ -372,7 +418,7 @@ async def build_stock_movements(
             "reference_type": row.reference_type,
             "reference_id": row.reference_id,
             "reason": repair_mojibake_text(row.reason),
-            "created_at": row.created_at.isoformat() if row.created_at else None,
+            "created_at": local_iso(row.created_at),
         }
         for row in rows
     ]
@@ -413,11 +459,15 @@ async def product_system_quantity(db: AsyncSession, product_id: int, batch_id: i
     if batch_id:
         batch = (
             await db.execute(
-                select(ProductBatch).where(ProductBatch.id == batch_id, ProductBatch.product_id == product_id)
+                select(ProductBatch)
+                .where(ProductBatch.id == batch_id, ProductBatch.product_id == product_id)
+                .execution_options(populate_existing=True)
             )
         ).scalar_one_or_none()
         return float(batch.available_quantity or 0) if batch else 0.0
-    product = (await db.execute(select(Product).where(Product.id == product_id))).scalar_one_or_none()
+    product = (
+        await db.execute(select(Product).where(Product.id == product_id).execution_options(populate_existing=True))
+    ).scalar_one_or_none()
     if not product:
         return 0.0
     return serialize_product_quantity(product, product.stock)

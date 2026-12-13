@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from threading import Lock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -17,7 +17,7 @@ DEFAULT_TIMEZONE = os.getenv("APP_TIMEZONE", "Asia/Jerusalem").strip() or "Asia/
 _FALLBACK_OFFSET_HOURS = int(os.getenv("TZ_OFFSET_HOURS", "2"))
 DEFAULT_NTP_SERVERS = ("pool.ntp.org", "time.google.com", "time.cloudflare.com")
 _TRUSTED_TIME_CACHE_LOCK = Lock()
-_TRUSTED_TIME_CACHE: "_TrustedTimeCache | None" = None
+_TRUSTED_TIME_CACHE: _TrustedTimeCache | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +65,11 @@ def utc_now() -> datetime:
     # Keep UTC-naive timestamps for backward compatibility with the existing DB schema,
     # while avoiding deprecated datetime.utcnow() calls on newer Python versions.
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def local_business_date(value: datetime | None = None) -> date:
+    """يوم العمل بتوقيت المتجر للحظة UTC معيّنة (أو الآن)."""
+    return (to_local(value) if value is not None else local_now()).date()
 
 
 def clear_trusted_time_cache() -> None:

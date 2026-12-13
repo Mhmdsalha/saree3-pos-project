@@ -1,6 +1,5 @@
 """اختبارات create_invoice — أهم منطق في النظام"""
 import pytest
-from decimal import Decimal
 
 
 async def _create_product(db, name="منتج", price=10.0, stock=100, barcode="6281234567890"):
@@ -56,8 +55,6 @@ async def test_create_invoice_uses_db_price(client, db, cashier_token):
 @pytest.mark.asyncio
 async def test_create_invoice_deducts_stock(client, db, cashier_token):
     """يجب حسم المخزون بعد البيع"""
-    from sqlalchemy import select
-    from models import Product
 
     p = await _create_product(db, stock=10)
     initial_stock = p.stock
@@ -135,7 +132,7 @@ async def test_create_invoice_saves_is_paid(client, db, cashier_token):
 
     resp = await client.post("/invoices", json={
         "items": [{"product_id": p.id, "quantity": 1, "price": float(p.price)}],
-        "payment_method": "cash", "discount": 0, "is_paid": False,
+        "payment_method": "cash", "discount": 0, "is_paid": False, "customer_name": "زبون دين",
     }, headers={"Authorization": f"Bearer {cashier_token}"})
 
     assert resp.status_code == 200
@@ -171,8 +168,6 @@ async def test_create_invoice_nonexistent_product(client, db, cashier_token):
 @pytest.mark.asyncio
 async def test_stock_not_deducted_on_failed_invoice(client, db, cashier_token):
     """لو فشلت الفاتورة، المخزون لا يتأثر (transaction rollback)"""
-    from sqlalchemy import select
-    from models import Product
 
     p1 = await _create_product(db, barcode="6281234567890", stock=10)
     p2 = await _create_product(db, barcode="6281234567891", stock=1, name="منتج2")

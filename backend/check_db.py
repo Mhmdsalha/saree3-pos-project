@@ -3,15 +3,15 @@ from database import sync_engine
 
 def check_schema():
     inspector = inspect(sync_engine)
-    
+
     tables = inspector.get_table_names()
     print(f"Tables: {tables}")
-    
+
     if "system_settings" in tables:
         print("[OK] system_settings table exists")
     else:
         print("[MISSING] system_settings table")
-        
+
     columns = {col['name'] for col in inspector.get_columns("sessions")}
     print(f"Sessions columns: {columns}")
     for col in ["last_activity_at", "invoices_count", "total_sales"]:

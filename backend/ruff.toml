@@ -1,0 +1,28 @@
+target-version = "py312"
+line-length = 120
+# Old one-off scripts and the retired migration chain are kept for reference only.
+extend-exclude = ["alembic/legacy_versions", "venv", "migrate.py", "migrate_to_postgres.py"]
+
+[lint]
+select = ["E", "F", "W", "B", "S", "UP"]
+ignore = [
+  "B008",   # FastAPI Depends() in defaults
+  "B904",   # HTTPException raised inside except: the cause is not shown to clients
+  "E402",   # main.py loads the environment before importing the routers
+  "E501",   # long Arabic messages
+  "E701",
+  "E711",   # SQLAlchemy == None
+  "E712",   # SQLAlchemy == True
+  "S101",
+  "S110",   # best-effort close() and optional notifications
+  "S112",
+  "UP006", "UP007", "UP017", "UP035", "UP038",
+]
+
+[lint.per-file-ignores]
+"tests/*" = ["S", "B"]
+"alembic/*" = ["S608"]                                   # table names are constants
+"routers/products.py" = ["S311"]                         # random digits for printable barcodes
+"scripts/*" = ["S311", "S603", "S607"]                   # local developer tools
+"services/local_ssl_service.py" = ["S603", "S607"]       # fixed openssl/certutil commands
+"services/admin_recovery_service.py" = ["S105"]          # setting names, not secrets

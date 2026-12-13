@@ -5,6 +5,7 @@ Values are read from the environment at call time instead of import time so the
 module still works when `load_dotenv()` runs later during app startup.
 """
 
+import html
 import logging
 import os
 from typing import Optional
@@ -277,6 +278,7 @@ async def get_currency_label(default: str = "ILS") -> str:
 
 
 async def alert_low_stock(product_name: str, barcode: str, stock: int, min_stock: int, *, store_id: str | None = None):
+    product_name, barcode = html.escape(product_name or "—"), html.escape(barcode or "—")
     msg = (
         f"⚠️ <b>تنبيه مخزون منخفض</b>\n\n"
         f"🏷️ المنتج: <b>{product_name}</b>\n"
@@ -289,6 +291,7 @@ async def alert_low_stock(product_name: str, barcode: str, stock: int, min_stock
 
 
 async def alert_out_of_stock(product_name: str, barcode: str, *, store_id: str | None = None):
+    product_name, barcode = html.escape(product_name or "—"), html.escape(barcode or "—")
     msg = (
         f"🚨 نفد المخزون!\n\n"
         f"🏷️ المنتج: <b>{product_name}</b>\n"
@@ -308,7 +311,7 @@ async def alert_large_invoice(invoice_id: int, total: float, cashier_name: str, 
         f"💰 <b>فاتورة بمبلغ كبير</b>\n\n"
         f"🧾 رقم الفاتورة: <b>#{invoice_id}</b>\n"
         f"💵 الإجمالي: <b>{total:.2f} {currency_label}</b>\n"
-        f"👤 الكاشير: {cashier_name}\n"
+        f"👤 الكاشير: {html.escape(cashier_name or '—')}\n"
         f"🕐 الوقت: {_local_time()}"
     )
     await send_alert(msg, store_id=store_id)
@@ -337,9 +340,9 @@ async def alert_invoice_details(
     msg = (
         f"📄 <b>فاتورة جديدة</b>\n\n"
         f"🧾 رقم: <b>#{invoice_id}</b>\n"
-        f"👤 العميل: {customer_name or '—'}\n"
+        f"👤 العميل: {html.escape(customer_name or '—')}\n"
         f"💵 الإجمالي: <b>{total:.2f} {currency_label}</b>\n"
-        f"👷 الكاشير: {cashier_name}\n\n"
+        f"👷 الكاشير: {html.escape(cashier_name or '—')}\n\n"
         f"🛒 <b>الأصناف:</b>\n{items_summary}\n"
         f"🕐 الوقت: {_local_time()}"
     )

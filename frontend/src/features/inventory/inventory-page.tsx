@@ -251,10 +251,10 @@ export function InventoryPage({ onOpenExpiry }: { onOpenExpiry?: () => void }) {
                   <tr key={item.id} className="border-b border-[var(--line)]">
                     <td className="px-4 py-3">{item.created_at ? new Intl.DateTimeFormat('ar-PS', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Hebron' }).format(new Date(item.created_at)) : '—'}</td>
                     <td className="px-4 py-3 font-bold">{item.product_name || '—'}</td>
-                    <td className="px-4 py-3">{item.movement_type}</td>
+                    <td className="px-4 py-3">{MOVEMENT_LABELS[item.movement_type] ?? item.movement_type}</td>
                     <td className="px-4 py-3">{item.quantity}</td>
                     <td className="px-4 py-3">
-                      {item.reference_type}
+                      {REFERENCE_LABELS[item.reference_type] ?? item.reference_type}
                       {item.reference_id ? ` #${item.reference_id}` : ''}
                     </td>
                     <td className="px-4 py-3">{item.reason || '—'}</td>
@@ -335,6 +335,25 @@ export function InventoryPage({ onOpenExpiry }: { onOpenExpiry?: () => void }) {
       ) : null}
     </div>
   )
+}
+
+const MOVEMENT_LABELS: Record<string, string> = {
+  opening_balance: 'رصيد افتتاحي',
+  purchase: 'شراء',
+  sale: 'بيع',
+  sale_return: 'مرتجع',
+  sale_cancel: 'إلغاء فاتورة',
+  adjustment_in: 'تسوية زيادة',
+  adjustment_out: 'تسوية نقص',
+  writeoff: 'إتلاف',
+}
+
+const REFERENCE_LABELS: Record<string, string> = {
+  invoice: 'فاتورة',
+  purchase: 'شراء',
+  return: 'مرتجع',
+  stock_count: 'جرد',
+  manual: 'يدوي',
 }
 
 function TableHeader({ title }: { title: string }) {

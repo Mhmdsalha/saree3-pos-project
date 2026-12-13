@@ -1,11 +1,10 @@
-from datetime import datetime
 import enum
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text
 from sqlalchemy.orm import relationship
 
 from database import Base
-from services.timezone_service import utc_now
+from services.timezone_service import local_business_date, utc_now
 
 
 class RoleEnum(str, enum.Enum):
@@ -32,6 +31,7 @@ class StockMovementTypeEnum(str, enum.Enum):
     sale_return = "sale_return"
     adjustment_in = "adjustment_in"
     adjustment_out = "adjustment_out"
+    sale_cancel = "sale_cancel"
     opening_balance = "opening_balance"
     writeoff = "writeoff"
 
@@ -66,10 +66,12 @@ class User(Base):
     role = Column(String(20), default="cashier")
     cashier_number = Column(Integer)
     is_active = Column(Boolean, default=True)
+    # زيادتها تُبطل فوراً كل التوكنات الصادرة للمستخدم (إيقاف، تغيير دور أو كلمة سر)
+    token_version = Column(Integer, default=0, server_default="0", nullable=False)
     created_at = Column(DateTime, default=utc_now)
 
     sessions = relationship("Session", back_populates="user")
-    invoices = relationship("Invoice", back_populates="cashier")
+    invoices = relationship("Invoice", back_populates="cashier", foreign_keys="Invoice.cashier_id")
 
 
 class Session(Base):
@@ -166,6 +168,8 @@ class Product(Base):
         Index("idx_products_is_active", "is_active"),
         Index("idx_products_is_sellable", "is_sellable"),
         Index("idx_products_default_supplier", "default_supplier_id"),
+        Index("idx_products_active_sellable_name", "is_active", "is_sellable", "name"),
+        Index("idx_products_category_active", "category_id", "is_active"),
     )
 
 
@@ -230,9 +234,14 @@ class Invoice(Base):
     is_returned = Column(Boolean, default=False)
     returned_amount = Column(Numeric(10, 2), default=0)
     offline_uuid = Column(String(50), unique=True, nullable=True)
+    cancelled_by = Column(Integer, ForeignKey("users.id", name="fk_invoices_cancelled_by"), nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
+    cancel_reason = Column(Text, nullable=True)
+    # يوم العمل بتوقيت المتجر. مُخزَّن لأن SQLite لا يعرف التوقيت الصيفي عند التجميع باليوم.
+    business_date = Column(Date, default=local_business_date, nullable=True)
     created_at = Column(DateTime, default=utc_now)
 
-    cashier = relationship("User", back_populates="invoices")
+    cashier = relationship("User", back_populates="invoices", foreign_keys=[cashier_id])
     items = relationship("InvoiceItem", back_populates="invoice")
 
     __table_args__ = (
@@ -240,6 +249,10 @@ class Invoice(Base):
         Index("idx_invoices_cashier_id", "cashier_id"),
         Index("idx_invoices_is_cancelled", "is_cancelled"),
         Index("idx_invoices_is_paid", "is_paid"),
+        Index("idx_invoices_cancelled_created", "is_cancelled", "created_at"),
+        Index("idx_invoices_cashier_created", "cashier_id", "created_at"),
+        Index("idx_invoices_payment_created", "payment_method", "created_at"),
+        Index("idx_invoices_business_date", "business_date"),
     )
 
 
@@ -289,6 +302,7 @@ class InvoiceReturn(Base):
     total_refunded = Column(Numeric(10, 2), default=0)
     reason = Column(Text, nullable=True)
     refund_method = Column(String(20), default="cash")
+    business_date = Column(Date, default=local_business_date, nullable=True)
     created_at = Column(DateTime, default=utc_now)
 
     original_invoice = relationship("Invoice", foreign_keys=[original_invoice_id])
@@ -299,6 +313,7 @@ class InvoiceReturn(Base):
         Index("idx_returns_invoice_id", "original_invoice_id"),
         Index("idx_returns_cashier_id", "cashier_id"),
         Index("idx_returns_created_at", "created_at"),
+        Index("idx_returns_business_date", "business_date"),
     )
 
 
@@ -403,6 +418,7 @@ class ProductBatch(Base):
         Index("idx_product_batches_product_id", "product_id"),
         Index("idx_product_batches_expiry_date", "expiry_date"),
         Index("idx_product_batches_status", "status"),
+        Index("idx_product_batches_product_available_expiry", "product_id", "available_quantity", "expiry_date"),
     )
 
 
@@ -418,6 +434,7 @@ class StockMovement(Base):
     reference_id = Column(Integer, nullable=True)
     reason = Column(Text, nullable=True)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    business_date = Column(Date, default=local_business_date, nullable=True)
     created_at = Column(DateTime, default=utc_now, nullable=False)
 
     product = relationship("Product", back_populates="stock_movements")
@@ -428,7 +445,9 @@ class StockMovement(Base):
         Index("idx_stock_movements_product_id", "product_id"),
         Index("idx_stock_movements_batch_id", "batch_id"),
         Index("idx_stock_movements_created_at", "created_at"),
+        Index("idx_stock_movements_business_date", "business_date"),
         Index("idx_stock_movements_reference", "reference_type", "reference_id"),
+        Index("idx_stock_movements_product_created", "product_id", "created_at"),
     )
 
 
@@ -504,3 +523,37 @@ class SystemSetting(Base):
     value = Column(Text)
     description = Column(String(255))
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class RevokedToken(Base):
+    """توكنات أُبطلت عند تسجيل الخروج، تُحذف بعد انتهاء صلاحيتها الأصلية."""
+
+    __tablename__ = "revoked_tokens"
+    jti = Column(String(64), primary_key=True)
+    expires_at = Column(DateTime, nullable=False)
+
+    __table_args__ = (
+        Index("idx_revoked_tokens_expires_at", "expires_at"),
+    )
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    action = Column(String(60), nullable=False)
+    entity_type = Column(String(40), nullable=False)
+    entity_id = Column(Integer, nullable=True)
+    before_json = Column(Text, nullable=True)
+    after_json = Column(Text, nullable=True)
+    ip = Column(String(64), nullable=True)
+    request_id = Column(String(64), nullable=True)
+
+    user = relationship("User")
+
+    __table_args__ = (
+        Index("idx_audit_logs_created_at", "created_at"),
+        Index("idx_audit_logs_entity", "entity_type", "entity_id"),
+        Index("idx_audit_logs_user_id", "user_id"),
+    )

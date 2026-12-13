@@ -18,8 +18,8 @@ class ConnectionManager:
         self.active: dict[int, dict[str, list[WebSocket]]] = {}
         self.socket_types: dict[WebSocket, str] = {}
 
-    async def connect(self, websocket: WebSocket, user_id: int, session_token: str):
-        await websocket.accept()
+    def register(self, websocket: WebSocket, user_id: int, session_token: str):
+        """يُستدعى بعد accept والتحقق من الهوية."""
         if user_id not in self.active:
             self.active[user_id] = {}
         if session_token not in self.active[user_id]:
