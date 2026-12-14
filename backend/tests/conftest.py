@@ -30,6 +30,13 @@ def reset_login_rate_limit_state():
 
 
 @pytest.fixture(autouse=True)
+def no_real_ai_key(monkeypatch):
+    """مفتاح المطور في .env لا تستعمله الاختبارات."""
+    for name in ("GROQ_API_KEY", "GEMINI_API_KEY", "AI_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def isolate_license_state(tmp_path, monkeypatch):
     from services.license_local_protection_service import clear_protected_license_state
     from services.timezone_service import clear_trusted_time_cache

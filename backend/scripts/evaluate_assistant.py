@@ -1,7 +1,7 @@
 # ruff: noqa: S608  # الاستعلامات ثابتة في هذا الملف
 """يقيس دقة "اسأل بياناتك": أسئلة عربية لها استعلام مرجعي، وتُقارن النتيجتان.
 
-يستعمل المفتاح المحفوظ من شاشة الإعداد ويستهلك من الحد المجاني، فلا يعمل ضمن الاختبارات الآلية:
+يستعمل المفتاح من ملف .env ويستهلك من الحد المجاني، فلا يعمل ضمن الاختبارات الآلية:
 
     python scripts/evaluate_assistant.py --db demo.db
 """
@@ -99,7 +99,7 @@ async def main() -> None:
 
     settings = ai_settings.load()
     if not args.check and settings is None:
-        raise SystemExit("أضف مفتاح الخدمة من شاشة \"اسأل بياناتك\" أولاً.")
+        raise SystemExit("ضع GROQ_API_KEY في ملف .env أولاً.")
     passed = 0
     for question, sql in CASES:
         expected = None if sql is None else [list(row) for row in connection.execute(sql, {"today": today.isoformat()})]

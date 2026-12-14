@@ -19,7 +19,7 @@ import httpx
 from services.ai_plan import KINDS, Column, Plan
 from services.ai_query import QueryError, QueryResult, normalize_arabic, run_query
 from services.ai_ready_questions import READY_QUESTIONS
-from services.ai_settings import PROVIDERS, AiSettings
+from services.ai_settings import AiSettings
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +117,7 @@ def system_prompt() -> str:
 
 def _provider_error(response: httpx.Response) -> AssistantError:
     if response.status_code in (401, 403):
-        return AssistantError(400, "الخدمة رفضت المفتاح. أدخل مفتاحاً صالحاً من إعداد الخدمة.")
+        return AssistantError(400, "خدمة الذكاء الاصطناعي رفضت المفتاح. تأكد من قيمته في ملف .env على السيرفر. الأسئلة الجاهزة تعمل دونه.")
     if response.status_code == 429:
         try:
             seconds = float(response.headers.get("retry-after", ""))
@@ -126,37 +126,21 @@ def _provider_error(response: httpx.Response) -> AssistantError:
         wait = "بعد قليل" if not seconds else f"بعد {max(1, round(seconds))} ثانية" if seconds < 90 else f"بعد {round(seconds / 60)} دقيقة"
         return AssistantError(429, f"وصلت إلى الحد المجاني للخدمة. جرّب {wait}، أو استخدم الأسئلة الجاهزة.")
     if response.status_code == 404:
-        return AssistantError(502, "النموذج المختار لم يعد متاحاً. غيّره من إعداد الخدمة.")
+        return AssistantError(502, "نموذج الذكاء الاصطناعي لم يعد متاحاً. حدّد غيره في AI_MODEL داخل ملف .env على السيرفر.")
     # جسم الرد قد يكرر السؤال، فلا يُسجَّل
     logger.warning("خدمة الـ AI أعادت %s", response.status_code)
     return AssistantError(502, "تعذر الحصول على رد من خدمة الذكاء الاصطناعي. جرّب مرة أخرى أو غيّر صياغة السؤال.")
 
 
-async def _request(settings: AiSettings, method: str, path: str, **kwargs) -> httpx.Response:
+async def _post(settings: AiSettings, body: dict) -> httpx.Response:
     headers = {"Authorization": f"Bearer {settings.api_key}"}
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT, transport=_transport) as client:
-            return await client.request(method, PROVIDERS[settings.provider].base_url + path, headers=headers, **kwargs)
+            return await client.post(settings.provider.base_url + "/chat/completions", headers=headers, json=body)
     except httpx.TimeoutException as exc:
         raise AssistantError(504, "تأخر رد الخدمة. جرّب مرة أخرى.") from exc
     except httpx.HTTPError as exc:
         raise AssistantError(503, "لا يمكن الوصول إلى الخدمة. تأكد من الإنترنت. الأسئلة الجاهزة تعمل دونه.") from exc
-
-
-async def check_settings(settings: AiSettings) -> None:
-    """يتأكد من المفتاح والنموذج بطلب قائمة النماذج، وهو لا يستهلك أسئلة."""
-    response = await _request(settings, "GET", "/models")
-    # Gemini يعيد 400 للمفتاح الخاطئ
-    if response.status_code in (400, 401, 403):
-        raise AssistantError(400, "المفتاح غير صحيح. انسخه كاملاً من موقع الخدمة.")
-    if response.status_code != 200:
-        raise _provider_error(response)
-    try:
-        names = {str(item["id"]).removeprefix("models/") for item in response.json()["data"]}
-    except (ValueError, KeyError, TypeError) as exc:
-        raise AssistantError(502, "رد الخدمة غير مفهوم. جرّب لاحقاً.") from exc
-    if settings.model not in names:
-        raise AssistantError(400, f"النموذج {settings.model} غير متاح لهذا المفتاح.")
 
 
 def _parse(response: httpx.Response) -> tuple[str, dict]:
@@ -179,7 +163,7 @@ def _to_plan(data: dict) -> Plan:
 
 
 async def _complete(settings: AiSettings, messages: list[dict]) -> tuple[str, Plan, bool]:
-    response = await _request(settings, "POST", "/chat/completions", json={
+    response = await _post(settings, {
         "model": settings.model,
         "messages": messages,
         "temperature": 0,
@@ -224,10 +208,10 @@ async def answer(question: str, *, database: str, today: date, settings: AiSetti
     if ready:
         return Outcome(ready, await asyncio.to_thread(run_query, database, ready.sql, today), "ready")
     if settings is None:
-        raise AssistantError(409, "هذا السؤال يحتاج إلى إعداد الخدمة المجانية أولاً. الأسئلة الجاهزة تعمل دونها.")
+        raise AssistantError(409, "الأسئلة المكتوبة غير مفعّلة على هذا السيرفر. استخدم الأسئلة الجاهزة.")
 
     # السؤال نفسه في اليوم نفسه لا يستهلك من الحد مرتين، والأرقام تُقرأ من جديد كل مرة
-    cache_key = (settings.provider, settings.model, today, key)
+    cache_key = (settings.provider.label, settings.model, today, key)
     if cached := _cache.get(cache_key):
         return Outcome(cached, await asyncio.to_thread(run_query, database, cached.sql, today), "model")
     outcome = await _ask_model(settings, database, question, today)

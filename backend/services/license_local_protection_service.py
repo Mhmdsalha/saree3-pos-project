@@ -1,12 +1,11 @@
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 from typing import Any
-
-from services.dpapi import protect_bytes as _protect_bytes, unprotect_bytes as _unprotect_bytes
 
 if os.name == "nt":
     import winreg
@@ -17,6 +16,17 @@ SUMMARY_STATE_FILE_NAME = "license-state.json"
 REGISTRY_ROOT = r"Software\Saree\Launcher\License"
 REGISTRY_BLOB_VALUE = "ProtectedState"
 REGISTRY_FINGERPRINT_VALUE = "StateFingerprint"
+
+
+class _DataBlob(ctypes.Structure):
+    _fields_ = [
+        ("cbData", ctypes.c_uint32),
+        ("pbData", ctypes.POINTER(ctypes.c_byte)),
+    ]
+
+
+crypt32 = ctypes.windll.crypt32 if os.name == "nt" else None
+kernel32 = ctypes.windll.kernel32 if os.name == "nt" else None
 
 
 def _secure_state_path(config_dir: Path) -> Path:
@@ -33,6 +43,68 @@ def _canonical_json(state: dict[str, Any]) -> bytes:
 
 def _fingerprint(state: dict[str, Any]) -> str:
     return hashlib.sha256(_canonical_json(state)).hexdigest()
+
+
+def _build_blob(raw: bytes) -> _DataBlob:
+    buffer = ctypes.create_string_buffer(raw)
+    blob = _DataBlob()
+    blob.cbData = len(raw)
+    blob.pbData = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_byte))
+    blob._buffer = buffer  # type: ignore[attr-defined]
+    return blob
+
+
+def _blob_to_bytes(blob: _DataBlob) -> bytes:
+    if not blob.cbData:
+        return b""
+    pointer = ctypes.cast(blob.pbData, ctypes.POINTER(ctypes.c_ubyte))
+    return bytes(pointer[index] for index in range(blob.cbData))
+
+
+def _protect_bytes(raw: bytes) -> bytes:
+    if os.name != "nt":
+        return raw
+    in_blob = _build_blob(raw)
+    out_blob = _DataBlob()
+    result = crypt32.CryptProtectData(
+        ctypes.byref(in_blob),
+        None,
+        None,
+        None,
+        None,
+        0,
+        ctypes.byref(out_blob),
+    )
+    if not result:
+        raise OSError("تعذر حماية بيانات الترخيص محليًا.")
+    try:
+        return _blob_to_bytes(out_blob)
+    finally:
+        if out_blob.pbData:
+            kernel32.LocalFree(out_blob.pbData)
+
+
+def _unprotect_bytes(raw: bytes) -> bytes:
+    if os.name != "nt":
+        return raw
+    in_blob = _build_blob(raw)
+    out_blob = _DataBlob()
+    result = crypt32.CryptUnprotectData(
+        ctypes.byref(in_blob),
+        None,
+        None,
+        None,
+        None,
+        0,
+        ctypes.byref(out_blob),
+    )
+    if not result:
+        raise OSError("تعذر قراءة بيانات الترخيص المحمية.")
+    try:
+        return _blob_to_bytes(out_blob)
+    finally:
+        if out_blob.pbData:
+            kernel32.LocalFree(out_blob.pbData)
 
 
 def _write_registry_blob(protected_blob: bytes, fingerprint: str) -> None:

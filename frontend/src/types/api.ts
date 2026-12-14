@@ -790,18 +790,9 @@ export type AnomalyEvidence = {
   note: string | null
 }
 
-export type AssistantProvider = {
-  id: 'groq' | 'gemini'
-  label: string
-  default_model: string
-  key_url: string
-}
-
 export type AssistantStatus = {
-  configured: boolean
-  provider: AssistantProvider['id'] | null
-  model: string | null
-  providers: AssistantProvider[]
+  // null: no key on the server, only the ready questions work
+  provider: string | null
   ready_questions: string[]
 }
 

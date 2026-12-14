@@ -167,10 +167,6 @@ class FakeService:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        if request.url.path.endswith("/models"):
-            if request.headers["authorization"] != f"Bearer {KEY}":
-                return httpx.Response(401, json={"error": {"message": f"Invalid key {request.headers['authorization']}"}})
-            return httpx.Response(200, json={"data": [{"id": "openai/gpt-oss-120b"}, {"id": "openai/gpt-oss-20b"}]})
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
@@ -191,8 +187,8 @@ def service(monkeypatch):
 
 
 @pytest.fixture
-def configured(service):
-    ai_settings.save(ai_settings.AiSettings("groq", "openai/gpt-oss-120b", KEY))
+def configured(service, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", f" {KEY} ")
     return service
 
 
@@ -217,6 +213,8 @@ async def test_question_is_answered_without_sending_store_data(live, configured)
     assert body["source"] == "model"
 
     [request] = configured.requests
+    assert request.url == "https://api.groq.com/openai/v1/chat/completions"
+    assert request.headers["authorization"] == f"Bearer {KEY}"
     sent = json.loads(request.content)
     assert sent["response_format"]["json_schema"]["strict"] is True
     assert "شو أكثر إشي انباع؟" in sent["messages"][1]["content"]
@@ -261,7 +259,7 @@ async def test_question_outside_the_data(live, configured):  # noqa: F811
     (httpx.Response(429, headers={"retry-after": "7"}), 429, "7 ثانية"),
     (httpx.Response(429, headers={"retry-after": "soon"}), 429, "الحد المجاني"),
     (httpx.Response(401), 400, "المفتاح"),
-    (httpx.Response(404), 502, "النموذج"),
+    (httpx.Response(404), 502, "AI_MODEL"),
     (httpx.Response(500, text="boom"), 502, "تعذر"),
     (httpx.Response(200, text="<html>"), 502, "غير مكتمل"),
     (httpx.Response(200, json={"choices": [{"message": {"content": None}}]}), 502, "غير مكتمل"),
@@ -279,7 +277,7 @@ async def test_service_failures_are_explained(live, configured, reply, status, w
 async def test_ready_questions_need_no_key_and_no_internet(live, service):  # noqa: F811
     http, _, token, _ = live
     status = (await http.get("/assistant/status", headers=auth(token))).json()
-    assert status["configured"] is False
+    assert status["provider"] is None
     for question in status["ready_questions"]:
         response = await ask(http, token, question)
         assert (response.status_code, response.json()["source"]) == (200, "ready"), question
@@ -287,41 +285,31 @@ async def test_ready_questions_need_no_key_and_no_internet(live, service):  # no
     assert (await ask(http, token, "سؤال مختلف تماماً")).status_code == 409
 
 
-async def test_key_is_checked_stored_encrypted_and_never_returned(live, service, caplog):  # noqa: F811
+async def test_key_never_leaves_the_server(live, configured, caplog):  # noqa: F811
     http, maker, token, _ = live
-
-    async def put(**data):
-        return await http.put("/assistant/settings", headers=auth(token), json={"provider": "groq", **data})
-
-    assert (await put()).status_code == 400
-    wrong = await put(api_key="gsk_wrong")
-    assert wrong.status_code == 400 and "gsk_wrong" not in wrong.text
-    assert ai_settings.load() is None
-
-    saved = await put(api_key=KEY)
-    assert saved.status_code == 200 and saved.json()["model"] == "openai/gpt-oss-120b"
-    assert KEY not in saved.text and KEY not in (await http.get("/assistant/status", headers=auth(token))).text
-    assert KEY.encode() not in ai_settings._path().read_bytes()
-    assert KEY not in repr(ai_settings.load()) and KEY not in caplog.text
-
-    # تغيير النموذج يُبقي المفتاح، وتغيير المزوّد يطلب مفتاحه
-    assert (await put(model="openai/gpt-oss-20b")).json()["model"] == "openai/gpt-oss-20b"
-    assert (await put(model="no-such-model")).status_code == 400
-    assert (await http.put("/assistant/settings", headers=auth(token), json={"provider": "gemini"})).status_code == 400
-    assert ai_settings.load().model == "openai/gpt-oss-20b"
-
+    status = await http.get("/assistant/status", headers=auth(token))
+    assert status.json()["provider"] == "Groq"
+    configured.replies.append(httpx.Response(401, json={"error": {"message": f"Invalid key {KEY}"}}))
+    configured.replies.append(httpx.Response(500, text=f"failed for {KEY}"))
+    replies = [await ask(http, token, "كم ربحت السنة الماضية؟") for _ in range(2)]
+    configured.plan("SELECT COUNT(*) AS n FROM v_stock")
+    replies.append(await ask(http, token, "كم منتج عندي؟"))
     async with maker() as session:
-        logs = (await session.execute(select(AuditLog).where(AuditLog.entity_type == "ai_settings"))).scalars().all()
-    assert len(logs) == 2
-    assert all(KEY not in (log.after_json or "") + (log.before_json or "") for log in logs)
-
-    assert (await http.delete("/assistant/settings", headers=auth(token))).json()["configured"] is False
-    assert not ai_settings._path().exists()
+        logs = (await session.execute(select(AuditLog))).scalars().all()
+    exposed = [status.text, caplog.text, repr(ai_settings.load()), *(reply.text for reply in replies),
+               *(log.after_json or "" for log in logs)]
+    assert not any(KEY in text for text in exposed)
 
 
-def test_unreadable_settings_file_counts_as_not_configured():
-    ai_settings._path().write_bytes(b"copied from another computer")
+def test_provider_comes_from_the_key_that_is_set(monkeypatch):
     assert ai_settings.load() is None
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+    assert (ai_settings.load().provider.label, ai_settings.load().model) == ("Google Gemini", "gemini-3.8-flash")
+    monkeypatch.setenv("GROQ_API_KEY", "ضع المفتاح هنا")
+    assert ai_settings.load().provider.label == "Google Gemini"
+    monkeypatch.setenv("GROQ_API_KEY", KEY)
+    monkeypatch.setenv("AI_MODEL", "openai/gpt-oss-20b")
+    assert (ai_settings.load().provider.label, ai_settings.load().model) == ("Groq", "openai/gpt-oss-20b")
 
 
 async def test_only_the_admin_can_ask(live, service):  # noqa: F811
@@ -337,4 +325,3 @@ async def test_only_the_admin_can_ask(live, service):  # noqa: F811
     for token in tokens:
         assert (await ask(http, token, "كم بعت اليوم؟")).status_code == 403
         assert (await http.get("/assistant/status", headers=auth(token))).status_code == 403
-        assert (await http.delete("/assistant/settings", headers=auth(token))).status_code == 403
