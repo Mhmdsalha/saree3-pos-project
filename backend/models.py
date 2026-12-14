@@ -557,3 +557,31 @@ class AuditLog(Base):
         Index("idx_audit_logs_entity", "entity_type", "entity_id"),
         Index("idx_audit_logs_user_id", "user_id"),
     )
+
+
+class AnomalyAlert(Base):
+    """حركة غير معتادة تنتظر مراجعة المدير. facts_json هي الأرقام التي بُني عليها التنبيه."""
+    __tablename__ = "anomaly_alerts"
+    id = Column(Integer, primary_key=True)
+    # نوع + يوم + مستخدم + منتج: إعادة الفحص تحدّث التنبيه ولا تكرره
+    key = Column(String(120), unique=True, nullable=False)
+    kind = Column(String(30), nullable=False)
+    business_date = Column(Date, nullable=False)
+    severity = Column(String(10), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=True)
+    facts_json = Column(Text, nullable=False)
+    status = Column(String(12), default="open", server_default="open", nullable=False)  # open | normal | confirmed
+    note = Column(Text, nullable=True)
+    reviewed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    notified_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False)
+
+    user = relationship("User", foreign_keys=[user_id])
+    product = relationship("Product")
+    reviewer = relationship("User", foreign_keys=[reviewed_by])
+
+    __table_args__ = (
+        Index("idx_anomaly_alerts_status_date", "status", "business_date"),
+    )

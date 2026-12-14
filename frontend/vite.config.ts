@@ -33,6 +33,7 @@ export default defineConfig({
       '/settings': 'http://localhost:8000',
       '/inventory': 'http://localhost:8000',
       '/forecast': 'http://localhost:8000',
+      '/anomalies': 'http://localhost:8000',
       '/purchases': 'http://localhost:8000',
       '/returns': 'http://localhost:8000',
       '/suppliers': 'http://localhost:8000',

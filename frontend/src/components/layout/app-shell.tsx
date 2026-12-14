@@ -30,11 +30,13 @@ import { apiGet } from '@/lib/api-client'
 import { publishNotice } from '@/lib/notice-center'
 import { STOREFRONT_UPDATED_EVENT } from '@/lib/storefront'
 import type { StoredSession } from '@/lib/auth'
-import type { ProductAlertsReport } from '@/types/api'
+import type { AnomalyReport, ProductAlertsReport } from '@/types/api'
 
 const ReportsPage = lazy(() => import('@/features/reports/reports-page').then((module) => ({ default: module.ReportsPage })))
 
 const ForecastPage = lazy(() => import('@/features/forecast/forecast-page').then((module) => ({ default: module.ForecastPage })))
+
+const AnomaliesPage = lazy(() => import('@/features/anomalies/anomalies-page').then((module) => ({ default: module.AnomaliesPage })))
 
 type AppShellProps = {
   activeView: AppView
@@ -49,6 +51,7 @@ const pageTitles: Record<AppView, { title: string; subtitle: string }> = {
   suppliers: { title: 'الموردون', subtitle: 'متابعة الموردين وربطهم بالمشتريات.' },
   purchases: { title: 'المشتريات', subtitle: 'تسجيل الشراء وتحديث المخزون من نفس النظام.' },
   forecast: { title: 'اقتراح الشراء', subtitle: 'ماذا ينفد قبل الطلبية القادمة، وكم تطلب من كل مورد.' },
+  anomalies: { title: 'حركات للمراجعة', subtitle: 'مرتجعات وإلغاءات وخصومات وفروقات جرد غير معتادة.' },
   inventory: { title: 'المخزون', subtitle: 'الرصيد والحركات والجرد في شاشة واحدة.' },
   returns: { title: 'المرتجعات', subtitle: 'إرجاع آمن مرتبط بالفواتير والمخزون.' },
   invoices: { title: 'الفواتير', subtitle: 'مراجعة الفواتير والبحث فيها بسهولة.' },
@@ -101,6 +104,14 @@ function AppShellContent({ activeView, session, onLogout, onViewChange }: AppShe
     queryFn: fetchManagerAlerts,
     enabled: session.user.role !== 'cashier',
     staleTime: 60_000,
+  })
+
+  const anomaliesQuery = useQuery({
+    queryKey: ['anomalies', 'open'],
+    queryFn: () => apiGet<AnomalyReport>('/anomalies?status=open&size=200'),
+    enabled: session.user.role === 'admin',
+    staleTime: 60_000,
+    refetchInterval: 30 * 60_000,
   })
 
   const healthQuery = useQuery({
@@ -249,7 +260,13 @@ function AppShellContent({ activeView, session, onLogout, onViewChange }: AppShe
   return (
     <div className="h-screen overflow-hidden bg-[var(--app-bg)] text-[var(--text-strong)]">
       <div className="grid h-screen grid-cols-[220px_minmax(0,1fr)] gap-4 overflow-hidden p-4">
-        <Sidebar activeView={activeView} role={session.user.role} onLogout={onLogout} onViewChange={onViewChange} />
+        <Sidebar
+          activeView={activeView}
+          role={session.user.role}
+          openAnomalies={anomaliesQuery.data?.counts.open ?? 0}
+          onLogout={onLogout}
+          onViewChange={onViewChange}
+        />
         <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-4 overflow-hidden">
           {activeView === 'cashier' ? (
             <CashierShell
@@ -288,6 +305,10 @@ function AppShellContent({ activeView, session, onLogout, onViewChange }: AppShe
                   ) : activeView === 'forecast' ? (
                     <Suspense fallback={<PanelLoadingState label="جارٍ تحميل اقتراح الشراء..." />}>
                       <ForecastPage onOpenPurchases={() => onViewChange('purchases')} />
+                    </Suspense>
+                  ) : activeView === 'anomalies' ? (
+                    <Suspense fallback={<PanelLoadingState label="جارٍ تحميل الحركات..." />}>
+                      <AnomaliesPage />
                     </Suspense>
                   ) : activeView === 'inventory' ? (
                     <InventoryPage onOpenExpiry={() => onViewChange('expiry')} />
