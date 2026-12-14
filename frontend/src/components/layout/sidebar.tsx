@@ -17,6 +17,7 @@ import {
   Receipt,
   ReceiptText,
   Settings,
+  ShieldAlert,
   ShoppingCart,
   TrendingUp,
   Truck,
@@ -27,11 +28,12 @@ import {
 type SidebarProps = {
   activeView: AppView
   role: UserRole
+  openAnomalies: number
   onLogout: () => Promise<void> | void
   onViewChange: (view: AppView) => void
 }
 
-const navItems: Array<{ view: AppView; label: string; icon: ComponentType<{ className?: string }>; adminOnly?: boolean }> = [
+const navItems: Array<{ view: AppView; label: string; icon: ComponentType<{ className?: string }>; adminOnly?: boolean; managerOnly?: boolean }> = [
   { view: 'cashier', label: 'الكاشير', icon: ShoppingCart },
   { view: 'products', label: 'المنتجات', icon: Package, adminOnly: true },
   { view: 'suppliers', label: 'الموردون', icon: Truck, adminOnly: true },
@@ -40,6 +42,7 @@ const navItems: Array<{ view: AppView; label: string; icon: ComponentType<{ clas
   { view: 'inventory', label: 'المخزون', icon: Warehouse, adminOnly: true },
   { view: 'returns', label: 'المرتجعات', icon: Receipt },
   { view: 'invoices', label: 'الفواتير', icon: ReceiptText },
+  { view: 'anomalies', label: 'حركات للمراجعة', icon: ShieldAlert, managerOnly: true },
   { view: 'customers', label: 'العملاء', icon: Users, adminOnly: true },
   { view: 'reports', label: 'التقارير والتحليلات', icon: BadgePercent, adminOnly: true },
   { view: 'attendance', label: 'الحضور', icon: Clock3, adminOnly: true },
@@ -48,7 +51,7 @@ const navItems: Array<{ view: AppView; label: string; icon: ComponentType<{ clas
   { view: 'settings', label: 'الإعدادات', icon: Settings, adminOnly: true },
 ]
 
-export function Sidebar({ activeView, role, onLogout, onViewChange }: SidebarProps) {
+export function Sidebar({ activeView, role, openAnomalies, onLogout, onViewChange }: SidebarProps) {
   const [logoutDialogOpen, setLogoutDialogOpen] = useState(false)
   const [loggingOut, setLoggingOut] = useState(false)
 
@@ -63,7 +66,7 @@ export function Sidebar({ activeView, role, onLogout, onViewChange }: SidebarPro
 
         <nav className="sidebar-scrollbar flex w-full flex-1 flex-col gap-2 overflow-y-auto pr-1">
           {navItems
-            .filter((item) => !(item.adminOnly && role === 'cashier'))
+            .filter((item) => !(item.adminOnly && role === 'cashier') && !(item.managerOnly && role !== 'admin'))
             .map((item) => {
               const Icon = item.icon
               return (
@@ -78,7 +81,15 @@ export function Sidebar({ activeView, role, onLogout, onViewChange }: SidebarPro
                   )}
                   title={item.label}
                 >
-                  <Icon className="h-5 w-5 shrink-0" />
+                  <span className="relative shrink-0">
+                    <Icon className="h-5 w-5" />
+                    {item.view === 'anomalies' && openAnomalies > 0 ? (
+                      <span className="absolute -right-2.5 -top-2 min-w-4 rounded-full bg-white px-1 text-center text-[10px] font-bold leading-4 text-slate-900">
+                        {openAnomalies > 99 ? '99+' : openAnomalies}
+                        <span className="sr-only"> بانتظار المراجعة</span>
+                      </span>
+                    ) : null}
+                  </span>
                   <span className="truncate text-sm font-semibold">{item.label}</span>
                 </Button>
               )

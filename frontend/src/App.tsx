@@ -14,6 +14,7 @@ export type AppView =
   | 'suppliers'
   | 'purchases'
   | 'forecast'
+  | 'anomalies'
   | 'inventory'
   | 'returns'
   | 'invoices'
@@ -34,6 +35,7 @@ const ADMIN_ONLY_VIEWS: AppView[] = [
   'suppliers',
   'purchases',
   'forecast',
+  'anomalies',
   'inventory',
   'customers',
 ]
@@ -88,6 +90,10 @@ export default function App() {
   const handleViewChange = (nextView: AppView, role?: UserRole) => {
     if (role === 'cashier' && ADMIN_ONLY_VIEWS.includes(nextView)) {
       pushNotice('هذه الصفحة مخصّصة للمدير أو المشرف فقط.', 'warning')
+      return
+    }
+    if (role !== 'admin' && nextView === 'anomalies') {
+      pushNotice('هذه الصفحة مخصّصة للمدير فقط.', 'warning')
       return
     }
     setActiveView(nextView)

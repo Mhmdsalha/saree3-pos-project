@@ -29,6 +29,7 @@ from database import SYNC_DATABASE_URL, AsyncSessionLocal, get_db
 from models import Product, ProductBarcode, Session as CashierSession, SystemSetting
 from ws_manager import ConnectionManager
 from routers.deps import authenticate_token, get_current_user
+from services import anomaly_service
 from services.customer_telegram_service import process_telegram_start_token
 from services.license_service import build_activation_request_url, get_public_license_summary, should_block_usage
 from services.db_migrations import upgrade_database
@@ -92,6 +93,7 @@ from routers.system_settings import router as system_settings_router
 from routers.launcher import router as launcher_router
 from routers.audit import router as audit_router
 from routers.forecast import router as forecast_router
+from routers.anomalies import router as anomalies_router
 
 # ── EAN-13 Validation ─────────────────────────────────────────────────────────
 def is_valid_ean13(barcode: str) -> bool:
@@ -114,6 +116,7 @@ def _env_flag(name: str, default: bool = True) -> bool:
 
 
 _ENABLE_TELEGRAM_POLLING = _env_flag("ENABLE_TELEGRAM_POLLING", True)
+_ENABLE_ANOMALY_SCAN = _env_flag("ENABLE_ANOMALY_SCAN", True)
 _AUTO_MIGRATE = _env_flag("AUTO_MIGRATE", True)
 
 # Local HTTPS/WSS runtime replaces the previous public tunnel flow.
@@ -267,7 +270,11 @@ async def lifespan(app: FastAPI):
         logger.warning("Telegram polling enabled, but TELEGRAM_BOT_TOKEN is not configured")
     else:
         logger.info("Telegram polling disabled by ENABLE_TELEGRAM_POLLING=false")
+    anomaly_task = asyncio.create_task(anomaly_service.run_forever(AsyncSessionLocal)) if _ENABLE_ANOMALY_SCAN else None
     yield
+    if anomaly_task:
+        anomaly_task.cancel()
+        await asyncio.gather(anomaly_task, return_exceptions=True)
     if _telegram_updates_task:
         _telegram_updates_task.cancel()
         try:
@@ -538,6 +545,7 @@ app.include_router(system_settings_router)
 app.include_router(launcher_router)
 app.include_router(audit_router)
 app.include_router(forecast_router)
+app.include_router(anomalies_router)
 
 # ── Root & Network Info ───────────────────────────────────────────────────────
 @app.get("/")

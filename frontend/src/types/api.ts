@@ -753,3 +753,39 @@ export type ProductForecast = {
   history: Array<{ date: string; sold: number; stockout: boolean; closed: boolean }>
   forecast: Array<{ date: string; expected: number }>
 }
+
+export type AnomalyStatus = 'open' | 'normal' | 'confirmed'
+
+export type AnomalyAlert = {
+  id: number
+  kind: 'returns' | 'cancellations' | 'discounts' | 'stock_loss' | 'price_drop' | 'sales_drop' | 'demand_spike'
+  title: string
+  summary: string
+  date: string
+  severity: 'high' | 'medium' | 'info'
+  user_name: string | null
+  product_name: string | null
+  status: AnomalyStatus
+  note: string | null
+  reviewed_by: string | null
+  reviewed_at: string | null
+}
+
+export type AnomalyReport = {
+  counts: Record<AnomalyStatus, number>
+  total: number
+  page: number
+  size: number
+  scanned_through: string | null
+  items: AnomalyAlert[]
+}
+
+export type AnomalyEvidence = {
+  at: string | null
+  user_name: string | null
+  invoice_id: number | null
+  product_name: string | null
+  quantity: number | null
+  amount: number | null
+  note: string | null
+}
