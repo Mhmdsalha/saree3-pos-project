@@ -34,15 +34,19 @@ async def _validate_purchase_items(db: AsyncSession, items):
         if missing:
             raise HTTPException(404, f"المنتجات غير موجودة أو غير نشطة: {missing}")
 
+    return products_map
+
+
+def _require_receiving_details(items) -> None:
+    """تاريخ الانتهاء ورقم الدفعة يُعرفان عند وصول البضاعة، فيُطلبان عند التأكيد لا عند حفظ المسودة."""
     for item in items:
-        product = products_map.get(item.product_id)
+        product = item.product
         if not product:
-            continue
+            raise HTTPException(404, f"المنتج غير موجود: {item.product_id}")
         if product.track_expiry and not item.expiry_date:
             raise HTTPException(422, f"يجب إدخال تاريخ انتهاء للمنتج: {product.name}")
         if product.track_batch and not (item.batch_number or "").strip():
             raise HTTPException(422, f"يجب إدخال رقم دفعة للمنتج: {product.name}")
-    return products_map
 
 
 async def _create_stock_only_product(db: AsyncSession, item, supplier_id: int) -> Product:
@@ -238,6 +242,7 @@ async def confirm_purchase(db: AsyncSession, purchase_id: int, user_id: int):
     purchase = await get_purchase(db, purchase_id)
     if not purchase:
         raise HTTPException(404, "فاتورة الشراء غير موجودة")
+    _require_receiving_details(purchase.items)
     # تبديل الحالة بشرطها أولاً: تأكيدان متزامنان لا يُدخلان البضاعة مرتين
     claimed = await db.execute(
         update(Purchase)
@@ -250,9 +255,6 @@ async def confirm_purchase(db: AsyncSession, purchase_id: int, user_id: int):
 
     for item in purchase.items:
         product = item.product
-        if not product:
-            raise HTTPException(404, f"المنتج غير موجود: {item.product_id}")
-
         await change_product_stock(db, product, item.quantity, True)
         if not product.default_supplier_id:
             product.default_supplier_id = purchase.supplier_id

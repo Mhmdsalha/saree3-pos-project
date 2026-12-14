@@ -13,6 +13,7 @@ export type AppView =
   | 'products'
   | 'suppliers'
   | 'purchases'
+  | 'forecast'
   | 'inventory'
   | 'returns'
   | 'invoices'
@@ -32,6 +33,7 @@ const ADMIN_ONLY_VIEWS: AppView[] = [
   'products',
   'suppliers',
   'purchases',
+  'forecast',
   'inventory',
   'customers',
 ]

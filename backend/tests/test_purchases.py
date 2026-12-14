@@ -84,4 +84,9 @@ async def test_track_expiry_purchase_requires_expiry(client, db, admin_token):
         },
         headers={"Authorization": f"Bearer {admin_token}"},
     )
-    assert resp.status_code == 422
+    # التاريخ يُعرف عند وصول البضاعة: المسودة تُقبل بدونه، والتأكيد لا
+    assert resp.status_code == 200, resp.text
+    confirm = await client.post(f"/purchases/{resp.json()['id']}/confirm", headers={"Authorization": f"Bearer {admin_token}"})
+    assert confirm.status_code == 422
+    await db.refresh(product)
+    assert product.stock == 0

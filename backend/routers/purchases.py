@@ -7,6 +7,7 @@ from models import Purchase
 from routers.deps import require_manager
 from schemas import PurchaseCreate, PurchaseUpdate
 from services import audit_service
+from services.timezone_service import local_iso
 from services.purchase_service import confirm_purchase, create_purchase_draft, get_purchase, update_purchase_draft
 
 router = APIRouter(prefix="/purchases", tags=["purchases"])
@@ -18,7 +19,7 @@ def _purchase_to_dict(purchase: Purchase):
         "supplier_id": purchase.supplier_id,
         "supplier_name": getattr(purchase.supplier, "name", None),
         "invoice_number": purchase.invoice_number,
-        "purchase_date": purchase.purchase_date.isoformat() if purchase.purchase_date else None,
+        "purchase_date": local_iso(purchase.purchase_date),
         "status": purchase.status,
         "subtotal": float(purchase.subtotal or 0),
         "discount_amount": float(purchase.discount_amount or 0),
@@ -26,9 +27,9 @@ def _purchase_to_dict(purchase: Purchase):
         "notes": purchase.notes,
         "created_by": purchase.created_by,
         "confirmed_by": purchase.confirmed_by,
-        "confirmed_at": purchase.confirmed_at.isoformat() if purchase.confirmed_at else None,
-        "created_at": purchase.created_at.isoformat() if purchase.created_at else None,
-        "updated_at": purchase.updated_at.isoformat() if purchase.updated_at else None,
+        "confirmed_at": local_iso(purchase.confirmed_at),
+        "created_at": local_iso(purchase.created_at),
+        "updated_at": local_iso(purchase.updated_at),
         "items": [
             {
                 "id": item.id,
@@ -40,7 +41,7 @@ def _purchase_to_dict(purchase: Purchase):
                 "purchase_price": float(item.purchase_price or 0),
                 "selling_price": float(item.selling_price or 0) if item.selling_price is not None else None,
                 "line_total": float(item.line_total or 0),
-                "expiry_date": item.expiry_date.isoformat() if item.expiry_date else None,
+                "expiry_date": local_iso(item.expiry_date),
                 "batch_number": item.batch_number,
                 "notes": item.notes,
             }
@@ -67,7 +68,7 @@ async def list_purchases(
             "id": row.id,
             "supplier_id": row.supplier_id,
             "invoice_number": row.invoice_number,
-            "purchase_date": row.purchase_date.isoformat() if row.purchase_date else None,
+            "purchase_date": local_iso(row.purchase_date),
             "status": row.status,
             "subtotal": float(row.subtotal or 0),
             "discount_amount": float(row.discount_amount or 0),

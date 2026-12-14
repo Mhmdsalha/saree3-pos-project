@@ -7,6 +7,8 @@ import { Input } from '@/components/ui/input'
 import { apiGet, apiRequest } from '@/lib/api-client'
 import { publishNotice } from '@/lib/notice-center'
 import { formatMoneyWithCurrency } from '@/lib/storefront'
+import { hebronDateKey } from '@/lib/time'
+import { useSingleFlight } from '@/lib/use-single-flight'
 import { storeSupportsWeightedProducts } from '@/lib/storefront'
 import type { Category, Product, PurchaseCreatePayload, PurchaseDetail, PurchaseDraftItemPayload, PurchaseSummary, Supplier } from '@/types/api'
 
@@ -51,6 +53,24 @@ type DraftLineState = {
   notes: string
 }
 
+// key ثابت لكل سطر: حقول الجدول تحتفظ بما يُكتب فيها حتى لو حُذف سطر قبلها
+type DraftItem = { key: number; payload: PurchaseDraftItemPayload }
+
+let nextDraftKey = 1
+
+function toDraftItem(payload: PurchaseDraftItemPayload): DraftItem {
+  return { key: nextDraftKey++, payload }
+}
+
+function localDateTimeInput(date = new Date()) {
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function dateInputToIso(value: string) {
+  return value ? new Date(`${value}T00:00:00`).toISOString() : null
+}
+
 const emptyDraftLine: DraftLineState = {
   mode: 'existing',
   product_search: '',
@@ -73,13 +93,15 @@ const emptyDraftLine: DraftLineState = {
 export function PurchasesPage() {
   const weightedEnabled = storeSupportsWeightedProducts()
   const queryClient = useQueryClient()
+  const once = useSingleFlight()
   const [supplierId, setSupplierId] = useState('')
   const [invoiceNumber, setInvoiceNumber] = useState('')
-  const [purchaseDate, setPurchaseDate] = useState(() => new Date().toISOString().slice(0, 16))
+  const [purchaseDate, setPurchaseDate] = useState(() => localDateTimeInput())
   const [discountAmount, setDiscountAmount] = useState('')
   const [notes, setNotes] = useState('')
   const [draftLine, setDraftLine] = useState<DraftLineState>(emptyDraftLine)
-  const [draftItems, setDraftItems] = useState<PurchaseDraftItemPayload[]>([])
+  const [draftItems, setDraftItems] = useState<DraftItem[]>([])
+  const [editingId, setEditingId] = useState<number | null>(null)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [selectedPurchaseId, setSelectedPurchaseId] = useState<number | null>(null)
   const deferredSearch = useDeferredValue(draftLine.product_search)
@@ -118,16 +140,19 @@ export function PurchasesPage() {
         invoice_number: invoiceNumber.trim(),
         purchase_date: new Date(purchaseDate).toISOString(),
         discount_amount: Number(discountAmount || 0),
-        notes: notes.trim() || null,
-        items: draftItems,
+        // عند التعديل null تعني "بلا تغيير"، والنص الفارغ يمسح الملاحظة
+        notes: notes.trim() || (editingId ? '' : null),
+        items: draftItems.map((item) => item.payload),
       }
 
-      const saved = await apiRequest<PurchaseDetail>('/purchases', {
-        method: 'POST',
+      const saved = await apiRequest<PurchaseDetail>(editingId ? `/purchases/${editingId}` : '/purchases', {
+        method: editingId ? 'PUT' : 'POST',
         body: JSON.stringify(payload),
       })
 
       if (confirmAfterSave) {
+        // لو رُفض التأكيد (تاريخ انتهاء ناقص مثلاً) نكمل على نفس المسودة بدل إنشاء نسخة ثانية
+        loadDraft(saved)
         return apiRequest<PurchaseDetail>(`/purchases/${saved.id}/confirm`, {
           method: 'POST',
         })
@@ -144,6 +169,7 @@ export function PurchasesPage() {
     },
     onError: (mutationError: Error) => {
       publishNotice(mutationError.message, 'error')
+      queryClient.invalidateQueries({ queryKey: ['purchases'] })
     },
   })
 
@@ -167,7 +193,7 @@ export function PurchasesPage() {
   })
 
   const totals = useMemo(() => {
-    const subtotal = draftItems.reduce((sum, item) => sum + Number(item.quantity || 0) * Number(item.purchase_price || 0), 0)
+    const subtotal = draftItems.reduce((sum, item) => sum + Number(item.payload.quantity || 0) * Number(item.payload.purchase_price || 0), 0)
     const discount = Number(discountAmount || 0)
     return {
       itemsCount: draftItems.length,
@@ -220,15 +246,15 @@ export function PurchasesPage() {
       }
       setDraftItems((current) => [
         ...current,
-        {
+        toDraftItem({
           product_id: productId,
           quantity,
           purchase_price: purchasePrice,
           selling_price: sellingPrice,
-          expiry_date: draftLine.expiry_date ? new Date(`${draftLine.expiry_date}T00:00:00`).toISOString() : null,
+          expiry_date: dateInputToIso(draftLine.expiry_date),
           batch_number: draftLine.batch_number.trim() || null,
           notes: draftLine.notes.trim() || null,
-        },
+        }),
       ])
       setDraftLine(emptyDraftLine)
       return
@@ -252,7 +278,7 @@ export function PurchasesPage() {
 
     setDraftItems((current) => [
       ...current,
-      {
+      toDraftItem({
         product_id: null,
         product_name: productName,
         category_id: draftLine.category_id ? Number(draftLine.category_id) : null,
@@ -264,27 +290,61 @@ export function PurchasesPage() {
         quantity,
         purchase_price: purchasePrice,
         selling_price: sellingPrice,
-        expiry_date: draftLine.expiry_date ? new Date(`${draftLine.expiry_date}T00:00:00`).toISOString() : null,
+        expiry_date: dateInputToIso(draftLine.expiry_date),
         batch_number: draftLine.batch_number.trim() || null,
         notes: draftLine.notes.trim() || null,
-      },
+      }),
     ])
     setDraftLine(emptyDraftLine)
   }
 
-  const persistPurchase = async (confirmAfterSave: boolean) => {
+  const persistPurchase = (confirmAfterSave: boolean) => {
     if (!supplierId || !invoiceNumber.trim() || !purchaseDate || !draftItems.length) {
       publishNotice('أكمل بيانات فاتورة الشراء قبل الحفظ.', 'error')
       return
     }
 
-    await savePurchaseMutation.mutateAsync({ confirmAfterSave })
+    void once(() => savePurchaseMutation.mutateAsync({ confirmAfterSave }))
+  }
+
+  const updateDraftItem = (key: number, patch: Partial<PurchaseDraftItemPayload>) =>
+    setDraftItems((current) => current.map((item) => (item.key === key ? { ...item, payload: { ...item.payload, ...patch } } : item)))
+
+  const loadDraft = (purchase: PurchaseDetail) => {
+    setEditingId(purchase.id)
+    setSupplierId(String(purchase.supplier_id))
+    setInvoiceNumber(purchase.invoice_number)
+    setPurchaseDate(purchase.purchase_date ? localDateTimeInput(new Date(purchase.purchase_date)) : localDateTimeInput())
+    setDiscountAmount(purchase.discount_amount ? String(purchase.discount_amount) : '')
+    setNotes(purchase.notes ?? '')
+    setDraftLine(emptyDraftLine)
+    setDraftItems(
+      purchase.items.map((item) =>
+        toDraftItem({
+          product_id: item.product_id,
+          quantity: item.quantity,
+          purchase_price: item.purchase_price,
+          selling_price: item.selling_price ?? null,
+          expiry_date: item.expiry_date ?? null,
+          batch_number: item.batch_number ?? null,
+          notes: item.notes ?? null,
+        }),
+      ),
+    )
+  }
+
+  const editDraft = (purchase: PurchaseDetail) => {
+    const unsaved = editingId === null && draftItems.length > 0
+    if (unsaved && !window.confirm('عندك فاتورة غير محفوظة في النموذج. فتح المسودة سيستبدلها، هل تريد المتابعة؟')) return
+    loadDraft(purchase)
+    setDetailsOpen(false)
   }
 
   const resetDraft = () => {
+    setEditingId(null)
     setSupplierId('')
     setInvoiceNumber('')
-    setPurchaseDate(new Date().toISOString().slice(0, 16))
+    setPurchaseDate(localDateTimeInput())
     setDiscountAmount('')
     setNotes('')
     setDraftLine(emptyDraftLine)
@@ -297,7 +357,7 @@ export function PurchasesPage() {
         <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-4">
         <div className="space-y-1">
-          <div className="text-lg font-black">إدخال المخزون عبر المشتريات</div>
+          <div className="text-lg font-black">{editingId ? `تعديل مسودة الشراء #${editingId}` : 'إدخال المخزون عبر المشتريات'}</div>
           <div className="text-sm text-[var(--text-muted)]">الصنف الجديد يدخل من الشراء أولًا، ثم يتم تجهيزه للبيع وربطه بالباركود من صفحة المنتجات.</div>
         </div>
         <div className="flex gap-2">
@@ -425,7 +485,7 @@ export function PurchasesPage() {
             </div>
           </Card>
 
-          <div className="grid grid-cols-[minmax(0,1fr)_360px] gap-4">
+          <div className="grid gap-4 2xl:grid-cols-[minmax(0,1fr)_360px]">
             <Card className="overflow-hidden p-0">
               <TableHeader title="أصناف فاتورة الشراء" />
               <div className="max-h-[520px] overflow-auto">
@@ -437,31 +497,72 @@ export function PurchasesPage() {
                       <th className="px-4 py-3">الكمية</th>
                       <th className="px-4 py-3">الشراء</th>
                       <th className="px-4 py-3">البيع</th>
-                      <th className="px-4 py-3">الحالة</th>
+                      <th className="px-4 py-3">الانتهاء / الدفعة</th>
                       <th className="px-4 py-3">إجراء</th>
                     </tr>
                   </thead>
                   <tbody>
                     {draftItems.length ? (
-                      draftItems.map((item, index) => {
+                      draftItems.map(({ key, payload: item }) => {
                         const product = item.product_id ? productMap.get(item.product_id) : null
                         const name = product?.name || item.product_name || `#${item.product_id}`
                         const unit = product?.unit || item.unit || '—'
-                        const status = product?.is_sellable ? 'جاهز للبيع' : 'مخزني فقط'
+                        const needsExpiry = Boolean(product ? product.track_expiry : item.track_expiry)
+                        const needsBatch = Boolean(product ? product.track_batch : item.track_batch)
                         return (
-                          <tr key={`${item.product_id ?? item.product_name}-${index}`} className="border-b border-[var(--line)]">
+                          <tr key={key} className="border-b border-[var(--line)]">
                             <td className="px-4 py-3 font-bold">{name}</td>
                             <td className="px-4 py-3">{unit}</td>
-                            <td className="px-4 py-3">{formatQuantity(item.quantity)}</td>
-                            <td className="px-4 py-3">{Number(item.purchase_price).toFixed(2)}</td>
+                            <td className="px-2 py-3">
+                              <Input
+                                type="number"
+                                min="0.001"
+                                step="any"
+                                aria-label={`كمية ${name}`}
+                                className="w-24"
+                                defaultValue={item.quantity}
+                                onChange={(event) => updateDraftItem(key, { quantity: Number(event.target.value) })}
+                              />
+                            </td>
+                            <td className="px-2 py-3">
+                              <Input
+                                type="number"
+                                min="0"
+                                step="any"
+                                aria-label={`سعر شراء ${name}`}
+                                className="w-24"
+                                defaultValue={item.purchase_price}
+                                onChange={(event) => updateDraftItem(key, { purchase_price: Number(event.target.value) })}
+                              />
+                            </td>
                             <td className="px-4 py-3">{item.selling_price != null ? Number(item.selling_price).toFixed(2) : '—'}</td>
-                            <td className="px-4 py-3 text-xs text-[var(--text-muted)]">{status}</td>
+                            <td className="space-y-2 px-2 py-3">
+                              {needsExpiry || item.expiry_date ? (
+                                <Input
+                                  type="date"
+                                  aria-label={`تاريخ انتهاء ${name}`}
+                                  className={needsExpiry && !item.expiry_date ? 'w-40 border-amber-400' : 'w-40'}
+                                  defaultValue={item.expiry_date ? hebronDateKey(item.expiry_date) : ''}
+                                  onChange={(event) => updateDraftItem(key, { expiry_date: dateInputToIso(event.target.value) })}
+                                />
+                              ) : null}
+                              {needsBatch || item.batch_number ? (
+                                <Input
+                                  placeholder="رقم الدفعة"
+                                  aria-label={`رقم دفعة ${name}`}
+                                  className={needsBatch && !item.batch_number ? 'w-40 border-amber-400' : 'w-40'}
+                                  defaultValue={item.batch_number ?? ''}
+                                  onChange={(event) => updateDraftItem(key, { batch_number: event.target.value.trim() || null })}
+                                />
+                              ) : null}
+                              {!needsExpiry && !needsBatch && !item.expiry_date && !item.batch_number ? '—' : null}
+                            </td>
                             <td className="px-4 py-3">
                               <Button
                                 type="button"
                                 variant="secondary"
                                 className="h-9 rounded-xl px-3 text-red-600"
-                                onClick={() => setDraftItems((current) => current.filter((_, currentIndex) => currentIndex !== index))}
+                                onClick={() => setDraftItems((current) => current.filter((row) => row.key !== key))}
                               >
                                 حذف
                               </Button>
@@ -533,6 +634,9 @@ export function PurchasesPage() {
               </div>
               {purchaseDetailsQuery.data.status === 'draft' ? (
                 <div className="flex gap-2">
+                  <Button type="button" variant="secondary" onClick={() => editDraft(purchaseDetailsQuery.data!)}>
+                    تعديل
+                  </Button>
                   <Button type="button" variant="secondary" onClick={() => draftActionMutation.mutate({ id: purchaseDetailsQuery.data!.id, action: 'cancel' })} disabled={draftActionMutation.isPending}>
                     إلغاء المسودة
                   </Button>
