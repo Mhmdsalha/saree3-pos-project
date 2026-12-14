@@ -38,6 +38,8 @@ const ForecastPage = lazy(() => import('@/features/forecast/forecast-page').then
 
 const AnomaliesPage = lazy(() => import('@/features/anomalies/anomalies-page').then((module) => ({ default: module.AnomaliesPage })))
 
+const AssistantPage = lazy(() => import('@/features/assistant/assistant-page').then((module) => ({ default: module.AssistantPage })))
+
 type AppShellProps = {
   activeView: AppView
   session: StoredSession
@@ -52,6 +54,7 @@ const pageTitles: Record<AppView, { title: string; subtitle: string }> = {
   purchases: { title: 'المشتريات', subtitle: 'تسجيل الشراء وتحديث المخزون من نفس النظام.' },
   forecast: { title: 'اقتراح الشراء', subtitle: 'ماذا ينفد قبل الطلبية القادمة، وكم تطلب من كل مورد.' },
   anomalies: { title: 'حركات للمراجعة', subtitle: 'مرتجعات وإلغاءات وخصومات وفروقات جرد غير معتادة.' },
+  assistant: { title: 'اسأل بياناتك', subtitle: 'اكتب سؤالك عن المبيعات والمخزون والديون، واحصل على الجواب من بيانات متجرك.' },
   inventory: { title: 'المخزون', subtitle: 'الرصيد والحركات والجرد في شاشة واحدة.' },
   returns: { title: 'المرتجعات', subtitle: 'إرجاع آمن مرتبط بالفواتير والمخزون.' },
   invoices: { title: 'الفواتير', subtitle: 'مراجعة الفواتير والبحث فيها بسهولة.' },
@@ -309,6 +312,10 @@ function AppShellContent({ activeView, session, onLogout, onViewChange }: AppShe
                   ) : activeView === 'anomalies' ? (
                     <Suspense fallback={<PanelLoadingState label="جارٍ تحميل الحركات..." />}>
                       <AnomaliesPage />
+                    </Suspense>
+                  ) : activeView === 'assistant' ? (
+                    <Suspense fallback={<PanelLoadingState label="جارٍ التحميل..." />}>
+                      <AssistantPage />
                     </Suspense>
                   ) : activeView === 'inventory' ? (
                     <InventoryPage onOpenExpiry={() => onViewChange('expiry')} />

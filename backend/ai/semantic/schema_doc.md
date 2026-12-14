@@ -10,7 +10,9 @@
 - **Dates:** `*_date` columns hold the store's **local** date (`YYYY-MM-DD`), already computed with daylight saving.
   Use them for day, week and month questions. `*_utc` columns are for ordering only.
 - `weekday`: 0 = Sunday … 5 = Friday, 6 = Saturday. "This week" means Saturday through Friday.
-- **"Today":** `date('now')` is UTC. The application passes the store's local date to the query as a parameter.
+- **"Today":** use the parameter `:today`, the store's local date. `'now'` and `CURRENT_DATE` are UTC and are rejected.
+- **Names:** people spell Arabic names in several ways. Match them with `ar()`, which unifies the spelling:
+  `ar(product_name) LIKE '%' || ar('قهوة') || '%'`.
 - **Cancelled invoices** are excluded everywhere except `v_invoices` (`is_cancelled = 1`) and `v_daily_sales.cancelled_count`.
 - **Money** is in the store currency (`store_profiles.currency`). `final_total` is after discount, `net_total` after returns.
 - **Booleans** are `0` or `1`.
@@ -97,7 +99,8 @@ WHERE d.sold_date >= date(:today, '-28 day')
 GROUP BY s.product_id, s.product_name, s.stock HAVING days_left < 7 ORDER BY days_left LIMIT 50;
 ```
 
-## Read-only access (phases 4 and 5)
+## Read-only access (phase 5)
 
-Open the AI connection with `file:<path>?mode=ro` so writes are impossible at engine level, and enforce the views above
-as an allow-list in the SQL validator.
+`services/ai_query.py` runs the model's SQL on a separate `mode=ro` connection. It rejects any base table name, allows only
+the columns the views read and a list of functions, and limits time, memory and rows. The sections "Rules for the model",
+"Views" and "Example questions" above are sent to the model as they are, so keep them short and free of store data.

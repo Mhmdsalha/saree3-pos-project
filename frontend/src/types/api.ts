@@ -789,3 +789,36 @@ export type AnomalyEvidence = {
   amount: number | null
   note: string | null
 }
+
+export type AssistantProvider = {
+  id: 'groq' | 'gemini'
+  label: string
+  default_model: string
+  key_url: string
+}
+
+export type AssistantStatus = {
+  configured: boolean
+  provider: AssistantProvider['id'] | null
+  model: string | null
+  providers: AssistantProvider[]
+  ready_questions: string[]
+}
+
+export type AssistantColumn = {
+  name: string
+  label: string
+  kind: 'money' | 'quantity' | 'count' | 'percent' | 'date' | 'text'
+}
+
+export type AssistantAnswer = {
+  question: string
+  source: 'ready' | 'model'
+  answerable: boolean
+  answer: string | null
+  explanation: string
+  sql: string | null
+  columns: AssistantColumn[]
+  rows: Array<Array<string | number | null>>
+  truncated: boolean
+}
