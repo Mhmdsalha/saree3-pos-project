@@ -1,7 +1,7 @@
-﻿"""router: /reports/*"""
+"""router: /reports/*"""
 import csv
 import io
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -92,11 +92,11 @@ async def returns_summary(
     db: AsyncSession = Depends(get_db),
     _=Depends(require_manager),
 ):
-    """Ù…Ù„Ø®Øµ Ø§Ù„Ù…Ø±ØªØ¬Ø¹Ø§Øª Ø§Ù„ÙŠÙˆÙ…ÙŠ ÙˆØ§Ù„Ø´Ù‡Ø±ÙŠ"""
+    """ملخص المرتجعات اليومي والشهري"""
     day_start, day_end = local_day_range(date)
     month_start, month_end = local_month_range(month)
 
-    # Ù…Ø±ØªØ¬Ø¹Ø§Øª Ø§Ù„ÙŠÙˆÙ…
+    # مرتجعات اليوم
     day_returns = (await db.execute(
         select(InvoiceReturn).where(
             InvoiceReturn.created_at >= day_start,
@@ -107,7 +107,7 @@ async def returns_summary(
     day_total = round(sum(float(r.total_refunded or 0) for r in day_returns), 2)
     day_count = len(day_returns)
 
-    # Ø¹Ø¯Ø¯ Ø§Ù„Ø¨Ù†ÙˆØ¯ Ø§Ù„Ù…ÙØ±Ø¬Ø¹Ø© Ø§Ù„ÙŠÙˆÙ…
+    # عدد البنود المُرجعة اليوم
     day_items_count = 0
     for r in day_returns:
         items = (await db.execute(
@@ -116,7 +116,7 @@ async def returns_summary(
         )).scalar() or 0
         day_items_count += int(items)
 
-    # Ù…Ø±ØªØ¬Ø¹Ø§Øª Ø§Ù„Ø´Ù‡Ø±
+    # مرتجعات الشهر
     month_returns = (await db.execute(
         select(InvoiceReturn).where(
             InvoiceReturn.created_at >= month_start,
@@ -211,13 +211,13 @@ async def export_cashiers_csv(
     db: AsyncSession = Depends(get_db),
     _=Depends(require_manager),
 ):
-    """ØªØµØ¯ÙŠØ± ØªÙ‚Ø±ÙŠØ± Ø§Ù„ÙƒØ§Ø´ÙŠØ±ÙŠÙ† CSV"""
+    """تصدير تقرير الكاشيرين CSV"""
     data = await cashiers_report(date=date, month=month, db=db, _=None)
 
     output = io.StringIO()
     output.write('\ufeff')
     writer = csv.writer(output)
-    writer.writerow(["Ø§Ù„ÙƒØ§Ø´ÙŠØ±", "Ø§Ù„Ø¯ÙˆØ±", "ÙÙˆØ§ØªÙŠØ± Ø§Ù„ÙŠÙˆÙ…", "Ù…Ø¨ÙŠØ¹Ø§Øª Ø§Ù„ÙŠÙˆÙ…", "ÙÙˆØ§ØªÙŠØ± Ø§Ù„Ø´Ù‡Ø±", "Ù…Ø¨ÙŠØ¹Ø§Øª Ø§Ù„Ø´Ù‡Ø±"])
+    writer.writerow(["الكاشير", "الدور", "فواتير اليوم", "مبيعات اليوم", "فواتير الشهر", "مبيعات الشهر"])
     for c in data:
         writer.writerow([
             c["name"], c["role"],
@@ -279,7 +279,7 @@ async def inventory_report(
     db: AsyncSession = Depends(get_db),
     _=Depends(require_manager),
 ):
-    """ØªÙ‚Ø±ÙŠØ± Ø§Ù„Ù…Ø®Ø²ÙˆÙ† Ø§Ù„ÙƒØ§Ù…Ù„: Ø§Ù„Ù‚ÙŠÙ…ØŒ Ø§Ù„Ø§Ø­ØµØ§Ø¦ÙŠØ§ØªØŒ ÙˆØ§Ù„Ù†ÙˆØ§Ù‚Øµ"""
+    """تقرير المخزون الكامل: القيم، الاحصائيات، والنواقص"""
     stmt = select(Product).where(Product.is_active == True)
     products = (await db.execute(stmt)).scalars().all()
 
@@ -292,18 +292,18 @@ async def inventory_report(
     for p in products:
         is_out = p.stock <= 0
         is_low = not is_out and p.stock <= p.min_stock
-        
+
         if low_stock_only and not (is_out or is_low):
             continue
 
         if is_out: out_of_stock += 1
         if is_low: low_stock_count += 1
-        
+
         status = "out" if is_out else "low" if is_low else "ok"
-        
+
         buy_val = float(p.buy_price or 0) * float(p.stock or 0)
         sell_val = float(p.price or 0) * float(p.stock or 0)
-        
+
         total_buy_value += buy_val
         total_sell_value += sell_val
 
@@ -313,7 +313,7 @@ async def inventory_report(
             "barcode": p.barcode,
             "stock": p.stock,
             "min_stock": p.min_stock,
-            "unit": p.unit or "Ø¨Ù†Ø¯",
+            "unit": p.unit or "بند",
             "buy_price": float(p.buy_price or 0),
             "price": float(p.price or 0),
             "buy_value": round(buy_val, 2),
@@ -376,24 +376,15 @@ async def send_telegram_report(
     payload: dict,
     _=Depends(require_manager),
 ):
-    """Ø¥Ø±Ø³Ø§Ù„ Ø±Ø³Ø§Ù„Ø© Ø¹Ø¨Ø± Telegram bot"""
-    try:
-        from telegram_alerts import send_alert
-        message = payload.get("message", "")
-        if not message:
-            from fastapi import HTTPException
-            raise HTTPException(400, "Ø§Ù„Ø±Ø³Ø§Ù„Ø© ÙØ§Ø±ØºØ©")
-        ok = await send_alert(message)
-        if ok:
-            return {"ok": True}
-        else:
-            from fastapi import HTTPException
-            raise HTTPException(503, "ØªØ¹Ø°Ø± Ø§Ù„Ø¥Ø±Ø³Ø§Ù„ â€” ØªØ­Ù‚Ù‚ Ù…Ù† TELEGRAM_BOT_TOKEN Ùˆ TELEGRAM_CHAT_ID ÙÙŠ Ù…Ù„Ù .env")
-    except HTTPException:
-        raise
-    except Exception as e:
-        from fastapi import HTTPException
-        raise HTTPException(500, f"Ø®Ø·Ø£: {e}")
+    """إرسال رسالة عبر Telegram bot"""
+    from telegram_alerts import send_alert
+
+    message = str(payload.get("message") or "").strip()
+    if not message:
+        raise HTTPException(400, "الرسالة فارغة")
+    if not await send_alert(message[:4000]):
+        raise HTTPException(503, "تعذر الإرسال، تحقق من إعدادات بوت تيليجرام")
+    return {"ok": True}
 
 
 @router.get("/employee-activity")
@@ -401,13 +392,13 @@ async def employee_activity(
     db: AsyncSession = Depends(get_db),
     _=Depends(require_manager),
 ):
-    """ØªÙ‚Ø±ÙŠØ± Ù…Ø±Ø§Ù‚Ø¨Ø© Ø§Ù„Ù…ÙˆØ¸ÙÙŠÙ†: Ø§Ù„Ø¬Ù„Ø³Ø§Øª Ø§Ù„Ù†Ø´Ø·Ø©ØŒ Ø¢Ø®Ø± Ø¸Ù‡ÙˆØ±ØŒ ÙˆØ³Ø§Ø¹Ø§Øª Ø§Ù„Ø¹Ù…Ù„"""
-    # Ø¬Ù„Ø¨ Ø¬Ù…ÙŠØ¹ Ø§Ù„Ù…Ø³ØªØ®Ø¯Ù…ÙŠÙ† Ø§Ù„Ù†Ø´Ø·ÙŠÙ†
+    """تقرير مراقبة الموظفين: الجلسات النشطة، آخر ظهور، وساعات العمل"""
+    # جلب جميع المستخدمين النشطين
     users = (await db.execute(select(User).where(User.is_active == True))).scalars().all()
-    
+
     result = []
     for u in users:
-        # Ø¬Ù„Ø¨ Ø§Ù„Ø¬Ù„Ø³Ø© Ø§Ù„Ø­Ø§Ù„ÙŠØ© (Ø§Ù„Ù†Ø´Ø·Ø© Ø£ÙˆÙ„Ø§Ù‹) Ø£Ùˆ Ø¢Ø®Ø± Ø¬Ù„Ø³Ø©
+        # جلب الجلسة الحالية (النشطة أولاً) أو آخر جلسة
         session_res = await db.execute(
             select(CashierSession)
             .where(CashierSession.user_id == u.id)
@@ -415,14 +406,14 @@ async def employee_activity(
             .limit(1)
         )
         s = session_res.scalar_one_or_none()
-        
+
         status = "offline"
         last_seen = None
         working_hours = 0.0
         invoices_count = 0
         total_sales = 0.0
         opened_at = None
-        
+
         if s:
             opened_at = s.opened_at
             last_seen = s.last_activity_at or s.opened_at
@@ -439,7 +430,7 @@ async def employee_activity(
                 if s.closed_at:
                     duration = s.closed_at - s.opened_at
                     working_hours = round(duration.total_seconds() / 3600, 2)
-        
+
         result.append({
             "id": u.id,
             "name": u.name,
@@ -452,5 +443,5 @@ async def employee_activity(
             "invoices_count": invoices_count,
             "total_sales": total_sales,
         })
-        
+
     return result

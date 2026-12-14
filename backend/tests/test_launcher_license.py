@@ -20,6 +20,9 @@ import services.license_local_protection_service as local_protection
 import services.license_service as license_service
 
 
+_FROZEN_NOW = datetime.fromisoformat("2026-05-03T12:00:00")
+
+
 def _b64url(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).decode().rstrip("=")
 
@@ -43,6 +46,21 @@ def _configure_test_env(monkeypatch, tmp_path, *, installation_id: str) -> None:
         raising=False,
     )
     local_protection.clear_registry_blob()
+    # The scenarios below are written against a fixed timeline (April/May 2026).
+    # Pin the license clock so they do not start failing as real time moves on.
+    monkeypatch.setattr(
+        license_service,
+        "_license_clock",
+        lambda force_refresh=False: license_service.TrustedTimeSnapshot(
+            utc_now=_FROZEN_NOW,
+            source="local_fallback",
+            trusted=False,
+            reason="trusted_time_disabled",
+            server=None,
+            offset_seconds=None,
+            fetched_at=_FROZEN_NOW,
+        ),
+    )
 
 
 def _generate_keypair_and_public_b64() -> tuple[ed25519.Ed25519PrivateKey, str]:

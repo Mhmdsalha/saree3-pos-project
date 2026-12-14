@@ -1,8 +1,15 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Optional
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_validator, model_validator
+
+from services.timezone_service import local_iso
+
+RoleName = Literal["admin", "supervisor", "cashier"]
+MIN_PASSWORD_LENGTH = 8
+# القاعدة تخزّن UTC بلا منطقة زمنية؛ بدون الإزاحة يعرضه المتصفح كتوقيت محلي فيتأخر 2-3 ساعات
+UtcDatetime = Annotated[datetime, PlainSerializer(local_iso, return_type=str, when_used="json")]
 
 
 class TokenResponse(BaseModel):
@@ -277,16 +284,16 @@ class UserCreate(BaseModel):
     name: str
     username: str
     phone: Optional[str] = None
-    password: str
-    role: str = "cashier"
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=72)
+    role: RoleName = "cashier"
     cashier_number: Optional[int] = None
 
 
 class UserUpdate(BaseModel):
     name: Optional[str] = None
     phone: Optional[str] = None
-    password: Optional[str] = None
-    role: Optional[str] = None
+    password: Optional[str] = Field(default=None, min_length=MIN_PASSWORD_LENGTH, max_length=72)
+    role: Optional[RoleName] = None
     cashier_number: Optional[int] = None
     is_active: Optional[bool] = None
 
@@ -731,19 +738,31 @@ class CustomerActivationRequest(BaseModel):
 
 class InvoiceItemCreate(BaseModel):
     product_id: int
-    quantity: float
-    price: float
+    quantity: float = Field(allow_inf_nan=False)
+    price: float = Field(allow_inf_nan=False)
 
 
 class InvoiceCreate(BaseModel):
-    items: list[InvoiceItemCreate]
-    customer_name: Optional[str] = None
-    customer_phone: Optional[str] = None
+    items: list[InvoiceItemCreate] = Field(max_length=500)
+    customer_name: Optional[str] = Field(default=None, max_length=100)
+    customer_phone: Optional[str] = Field(default=None, max_length=20)
     payment_method: str = "cash"
-    discount: float = 0
-    notes: Optional[str] = None
+    discount: float = Field(default=0, allow_inf_nan=False)
+    notes: Optional[str] = Field(default=None, max_length=1000)
     is_paid: bool = True
-    offline_uuid: Optional[str] = None
+    offline_uuid: Optional[str] = Field(default=None, max_length=50)
+
+
+class InvoiceCancel(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 3:
+            raise ValueError("سبب الإلغاء مطلوب")
+        return value
 
 
 class InvoiceItemOut(BaseModel):
@@ -771,13 +790,13 @@ class InvoiceOut(BaseModel):
     discount: float
     final_total: float
     invoice_sent_to_telegram: bool = False
-    invoice_telegram_sent_at: Optional[datetime] = None
+    invoice_telegram_sent_at: Optional[UtcDatetime] = None
     invoice_telegram_delivery_status: Optional[str] = None
     is_cancelled: bool = False
     is_paid: bool = True
     is_returned: bool = False
     returned_amount: float = 0.0
-    created_at: datetime
+    created_at: UtcDatetime
     items: list[InvoiceItemOut]
 
     model_config = ConfigDict(from_attributes=True)
@@ -785,14 +804,14 @@ class InvoiceOut(BaseModel):
 
 class ReturnItemCreate(BaseModel):
     invoice_item_id: int
-    quantity: float
+    quantity: float = Field(gt=0, allow_inf_nan=False)
 
 
 class ReturnCreate(BaseModel):
     invoice_id: int
-    items: list[ReturnItemCreate]
-    reason: Optional[str] = None
-    refund_method: str = "cash"
+    items: list[ReturnItemCreate] = Field(max_length=500)
+    reason: Optional[str] = Field(default=None, max_length=1000)
+    refund_method: Literal["cash", "card", "digital"] = "cash"
 
 
 class ReturnItemOut(BaseModel):
@@ -813,7 +832,7 @@ class ReturnOut(BaseModel):
     total_refunded: float
     reason: Optional[str]
     refund_method: str
-    created_at: datetime
+    created_at: UtcDatetime
     items: list[ReturnItemOut]
 
     model_config = ConfigDict(from_attributes=True)
@@ -877,9 +896,9 @@ class PurchaseItemIn(BaseModel):
         if self.product_id:
             return self
         if not self.product_name:
-            raise ValueError("ÙŠØ¬Ø¨ Ø§Ø®ØªÙŠØ§Ø± ØµÙ†Ù Ù…ÙˆØ¬ÙˆØ¯ Ø£Ùˆ Ø¥Ø¯Ø®Ø§Ù„ Ø§Ø³Ù… ØµÙ†Ù Ø¬Ø¯ÙŠØ¯")
+            raise ValueError("يجب اختيار صنف موجود أو إدخال اسم صنف جديد")
         if not self.unit:
-            raise ValueError("ÙˆØ­Ø¯Ø© Ø§Ù„Ù…Ø®Ø²ÙˆÙ† Ù…Ø·Ù„ÙˆØ¨Ø© Ø¹Ù†Ø¯ Ø¥Ø¯Ø®Ø§Ù„ ØµÙ†Ù Ø¬Ø¯ÙŠØ¯")
+            raise ValueError("وحدة المخزون مطلوبة عند إدخال صنف جديد")
         return self
 
 
@@ -1015,21 +1034,21 @@ class ProductPrepareForSale(BaseModel):
             return None
         value = value.strip()
         if not value:
-            raise ValueError("Ø§Ø³Ù… Ø§Ù„Ù…Ù†ØªØ¬ Ù…Ø·Ù„ÙˆØ¨")
+            raise ValueError("اسم المنتج مطلوب")
         return value[:200]
 
     @field_validator("buy_price", "price")
     @classmethod
     def validate_prepare_price(cls, value: Optional[float]) -> Optional[float]:
         if value is not None and value < 0:
-            raise ValueError("Ø§Ù„Ø³Ø¹Ø± Ù„Ø§ ÙŠÙ…ÙƒÙ† Ø£Ù† ÙŠÙƒÙˆÙ† Ø³Ø§Ù„Ø¨Ø§Ù‹")
+            raise ValueError("السعر لا يمكن أن يكون سالباً")
         return round(value, 2) if value is not None else value
 
     @field_validator("min_stock")
     @classmethod
     def validate_prepare_min_stock(cls, value: Optional[float]) -> Optional[float]:
         if value is not None and value < 0:
-            raise ValueError("Ø§Ù„Ø­Ø¯ Ø§Ù„Ø£Ø¯Ù†Ù‰ Ù„Ø§ ÙŠÙ…ÙƒÙ† Ø£Ù† ÙŠÙƒÙˆÙ† Ø³Ø§Ù„Ø¨Ù‹Ø§")
+            raise ValueError("الحد الأدنى لا يمكن أن يكون سالبًا")
         return round(value, 3) if value is not None else value
 
     @model_validator(mode="after")
@@ -1039,20 +1058,20 @@ class ProductPrepareForSale(BaseModel):
             self.barcode = None
             self.extra_barcodes = []
             if not str(self.unit or "").strip():
-                raise ValueError("ÙˆØ­Ø¯Ø© Ø§Ù„Ù…Ø®Ø²ÙˆÙ† Ù…Ø·Ù„ÙˆØ¨Ø© Ù„Ù„Ù…Ù†ØªØ¬ Ø§Ù„Ù…ÙˆØ²ÙˆÙ†")
+                raise ValueError("وحدة المخزون مطلوبة للمنتج الموزون")
             if self.price <= 0:
-                raise ValueError("Ø³Ø¹Ø± Ø§Ù„ÙˆØ­Ø¯Ø© Ø§Ù„Ù…Ø±Ø¬Ø¹ÙŠ ÙŠØ¬Ø¨ Ø£Ù† ÙŠÙƒÙˆÙ† Ø£ÙƒØ¨Ø± Ù…Ù† ØµÙØ±")
+                raise ValueError("سعر الوحدة المرجعي يجب أن يكون أكبر من صفر")
             return self
         if self.sell_without_barcode:
             self.barcode = None
             self.extra_barcodes = []
             if self.price <= 0:
-                raise ValueError("Ø³Ø¹Ø± Ø§Ù„Ø¨ÙŠØ¹ ÙŠØ¬Ø¨ Ø£Ù† ÙŠÙƒÙˆÙ† Ø£ÙƒØ¨Ø± Ù…Ù† ØµÙØ±")
+                raise ValueError("سعر البيع يجب أن يكون أكبر من صفر")
             return self
         if not clean_barcode:
-            raise ValueError("Ø§Ù„Ø¨Ø§Ø±ÙƒÙˆØ¯ Ù…Ø·Ù„ÙˆØ¨")
+            raise ValueError("الباركود مطلوب")
         if self.price <= 0:
-            raise ValueError("Ø³Ø¹Ø± Ø§Ù„Ø¨ÙŠØ¹ ÙŠØ¬Ø¨ Ø£Ù† ÙŠÙƒÙˆÙ† Ø£ÙƒØ¨Ø± Ù…Ù† ØµÙØ±")
+            raise ValueError("سعر البيع يجب أن يكون أكبر من صفر")
         return self
 
 

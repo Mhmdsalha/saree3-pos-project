@@ -1,7 +1,5 @@
 import pytest
 
-from auth import get_password_hash
-from models import Supplier, User
 
 
 @pytest.mark.asyncio

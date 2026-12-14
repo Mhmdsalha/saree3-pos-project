@@ -1,6 +1,6 @@
 """router: /attendance/*"""
 import calendar
-from datetime import datetime, timedelta
+from datetime import datetime
 from html import escape
 from io import BytesIO
 import os
@@ -660,7 +660,7 @@ async def current_status(
     """جلب حالة الاتصال الحالية لكل الموظفين (للمدير)"""
     users = (await db.execute(select(User).where(User.is_active == True))).scalars().all()
     result = []
-    
+
     for u in users:
         # Get the latest session
         session_res = await db.execute(
@@ -670,10 +670,10 @@ async def current_status(
             .limit(1)
         )
         s = session_res.scalar_one_or_none()
-        
+
         status = "offline"
         last_seen = None
-        
+
         if s:
             last_seen = session_last_seen(s)
             if s.is_active:
@@ -681,7 +681,7 @@ async def current_status(
                     status = "online"
                 else:
                     status = "offline"  # Idle/Dead session
-                
+
         result.append({
             "id": u.id,
             "name": u.name,
@@ -690,7 +690,7 @@ async def current_status(
             "status": status,
             "last_seen": local_iso(last_seen),
         })
-        
+
     return result
 
 @router.get("/monthly")
@@ -707,7 +707,7 @@ async def monthly_attendance(
     year, month = validate_year_month(year, month)
     workday_hours = await get_workday_hours_setting(db)
     utc_start, utc_end = get_month_boundaries(year, month)
-    
+
     # Get all sessions overlapping this month
     stmt = select(CashierSession).join(User).where(
         and_(
@@ -718,10 +718,10 @@ async def monthly_attendance(
             )
         )
     )
-    
+
     sessions = (await db.execute(stmt)).scalars().all()
     users = (await db.execute(select(User).where(User.is_active == True))).scalars().all()
-    
+
     # Initialize report map
     # user_id -> { "user": dict, "days": dict[int, dict] }
     report = {
@@ -731,8 +731,8 @@ async def monthly_attendance(
             "username": u.username,
             "role": u.role,
             "days": {day: {
-                "total_seconds": 0, 
-                "sessions_count": 0, 
+                "total_seconds": 0,
+                "sessions_count": 0,
                 "abnormal": False,
                 "first_connected": None,
                 "last_disconnected": None,
@@ -741,7 +741,7 @@ async def monthly_attendance(
             "total_monthly_seconds": 0
         } for u in users
     }
-    
+
     now = utc_now()
     for s in sessions:
         if s.user_id not in report:
@@ -785,23 +785,23 @@ async def monthly_attendance(
             stats["first_connected"] = s.opened_at
         if not stats["last_disconnected"] or overlap_end > stats["last_disconnected"]:
             stats["last_disconnected"] = overlap_end
-            
+
     # Format output
     result = []
-    for u_id, data in report.items():
+    for _u_id, data in report.items():
         daily_list = []
         monthly_total = 0
-        
+
         _, max_days = calendar.monthrange(year, month)
-        
+
         for day in range(1, max_days + 1):
             day_data = data["days"][day]
             monthly_total += day_data["total_seconds"]
             day_periods = sorted(day_data["periods"], key=lambda period: period.get("connected_at") or "")
-            
+
             first_conn = local_iso(day_data["first_connected"])
             last_conn = local_iso(day_data["last_disconnected"])
-            
+
             daily_list.append({
                 "day": day,
                 "date": f"{year}-{month:02d}-{day:02d}",
@@ -812,14 +812,14 @@ async def monthly_attendance(
                 "last_disconnected": last_conn,
                 "periods": day_periods,
             })
-            
+
         data["daily"] = daily_list
         data["total_monthly_hours"] = round(monthly_total / 3600, 2)
         data["workday_hours_target"] = workday_hours
         del data["days"] # cleanup mapping
         del data["total_monthly_seconds"]
         result.append(data)
-        
+
     # Sort by name
     result.sort(key=lambda x: x["name"])
     return result

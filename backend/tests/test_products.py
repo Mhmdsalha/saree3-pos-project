@@ -122,7 +122,8 @@ async def test_store_type_categories_are_seeded_without_removing_existing(db):
 
 
 @pytest.mark.asyncio
-async def test_public_storefront_exposes_logo_url_and_serves_logo_file(client, db, tmp_path):
+async def test_public_storefront_exposes_logo_url_and_serves_logo_file(client, db, tmp_path, admin_token):
+    # A store only counts as initialized once it also has an admin account.
     logo_path = tmp_path / "store-logo.png"
     logo_path.write_bytes(b"\x89PNG\r\n\x1a\n")
     db.add(

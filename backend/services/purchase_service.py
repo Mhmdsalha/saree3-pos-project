@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-from datetime import datetime
 from decimal import Decimal
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from models import Product, ProductBatch, Purchase, PurchaseItem, Supplier
-from services.inventory_service import apply_quantity_to_product, create_stock_movement
+from services import audit_service
+from services.inventory_service import change_product_stock, create_stock_movement
 from services.launcher_service import get_store_profile, supports_weighted_products
 from services.timezone_service import utc_now
 
@@ -238,7 +238,14 @@ async def confirm_purchase(db: AsyncSession, purchase_id: int, user_id: int):
     purchase = await get_purchase(db, purchase_id)
     if not purchase:
         raise HTTPException(404, "فاتورة الشراء غير موجودة")
-    if purchase.status != "draft":
+    # تبديل الحالة بشرطها أولاً: تأكيدان متزامنان لا يُدخلان البضاعة مرتين
+    claimed = await db.execute(
+        update(Purchase)
+        .where(Purchase.id == purchase_id, Purchase.status == "draft")
+        .values(status="confirmed")
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
         raise HTTPException(400, "لا يمكن تأكيد فاتورة الشراء في حالتها الحالية")
 
     for item in purchase.items:
@@ -246,7 +253,7 @@ async def confirm_purchase(db: AsyncSession, purchase_id: int, user_id: int):
         if not product:
             raise HTTPException(404, f"المنتج غير موجود: {item.product_id}")
 
-        apply_quantity_to_product(product, item.quantity, True)
+        await change_product_stock(db, product, item.quantity, True)
         if not product.default_supplier_id:
             product.default_supplier_id = purchase.supplier_id
         product.buy_price = money(item.purchase_price)
@@ -290,5 +297,9 @@ async def confirm_purchase(db: AsyncSession, purchase_id: int, user_id: int):
     purchase.confirmed_by = user_id
     purchase.confirmed_at = utc_now()
     purchase.updated_at = utc_now()
+    audit_service.record(
+        db, user_id=user_id, action="purchase.confirm", entity_type="purchase", entity_id=purchase.id,
+        after={"supplier_id": purchase.supplier_id, "total_amount": purchase.total_amount, "items": len(purchase.items)},
+    )
     await db.commit()
     return await get_purchase(db, purchase.id)

@@ -1,5 +1,7 @@
 import { getStoredUser } from '@/lib/auth'
 
+export const SESSION_EXPIRED_EVENT = 'flowpos:session-expired'
+
 function normalizeOrigin(origin: string) {
   const trimmed = origin.trim()
   if (!trimmed) return 'https://localhost:8000'
@@ -45,13 +47,20 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}) {
   })
 
   if (!response.ok) {
+    // Expired or revoked token: let the app return to the login page instead of failing every request.
+    if (response.status === 401 && session?.token) {
+      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT))
+    }
     const raw = await response.text().catch(() => '')
     let detail = raw
 
     if (raw) {
       try {
-        const parsed = JSON.parse(raw) as { detail?: string }
-        detail = parsed.detail || raw
+        const parsed = JSON.parse(raw) as { detail?: string | { msg?: string }[] }
+        // Validation errors (422) arrive as a list of problems, not as text.
+        detail = Array.isArray(parsed.detail)
+          ? parsed.detail.map((problem) => problem.msg).filter(Boolean).join('، ') || raw
+          : parsed.detail || raw
       } catch {
         detail = raw
       }

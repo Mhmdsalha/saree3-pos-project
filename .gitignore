@@ -35,6 +35,8 @@ htmlcov/
 *.sqlite3
 *.db-shm
 *.db-wal
+*.db.anomalies.json
+*.db.credentials.txt
 supermarket.db
 backend/.flowpos-config/
 uploads/

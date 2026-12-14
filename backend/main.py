@@ -1,8 +1,9 @@
-﻿"""
-FlowPOS â€” main.py
-Ø¨Ø¹Ø¯ Phase 4: ØªÙ… ØªÙ‚Ø³ÙŠÙ… Ø§Ù„ÙƒÙˆØ¯ Ø¥Ù„Ù‰ routers Ù…Ù†ÙØµÙ„Ø©
+"""
+FlowPOS — main.py
+بعد Phase 4: تم تقسيم الكود إلى routers منفصلة
 """
 import json
+import logging
 import os
 import plistlib
 import re
@@ -21,39 +22,22 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request as StarletteRequest
-from sqlalchemy import inspect, select, text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from database import AsyncSessionLocal, engine, Base, get_db
-from models import Customer, Product, ProductBarcode, Session as CashierSession, SystemSetting
+from database import SYNC_DATABASE_URL, AsyncSessionLocal, get_db
+from models import Product, ProductBarcode, Session as CashierSession, SystemSetting
 from ws_manager import ConnectionManager
-from routers.deps import get_current_user
+from routers.deps import authenticate_token, get_current_user
 from services.customer_telegram_service import process_telegram_start_token
 from services.license_service import build_activation_request_url, get_public_license_summary, should_block_usage
+from services.db_migrations import upgrade_database
 from services.local_ssl_service import get_lan_ip, get_local_ssl_runtime_status
+from services.request_context import RequestContextMiddleware, setup_logging
 from services.timezone_service import DEFAULT_TIMEZONE, LOCAL_TIMEZONE, utc_now
 import telegram_alerts
 
-from dotenv import load_dotenv
 
-
-def _load_env_files() -> None:
-    candidates = []
-    configured = os.getenv("FLOWPOS_ENV_FILE", "").strip()
-    if configured:
-        candidates.append(configured)
-    module_env = os.path.join(os.path.dirname(__file__), ".env")
-    candidates.append(module_env)
-    meipass = getattr(sys, "_MEIPASS", "")
-    if meipass:
-        candidates.append(os.path.join(meipass, ".env"))
-        candidates.append(os.path.join(meipass, "flowpos-sidecar.env"))
-    for candidate in candidates:
-        if candidate and os.path.exists(candidate):
-            load_dotenv(candidate, override=False)
-
-
-_load_env_files()
 
 _DEFAULT_CORS_ORIGINS = [
     "http://localhost",
@@ -92,7 +76,7 @@ def _parse_cors_origins() -> list[str]:
             origins.append(value)
     return origins or list(_DEFAULT_CORS_ORIGINS)
 
-# â”€â”€ Routers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Routers ───────────────────────────────────────────────────────────────────
 from routers.auth     import router as auth_router
 from routers.users    import router as users_router
 from routers.products import router as products_router, categories_router
@@ -106,14 +90,17 @@ from routers.inventory import router as inventory_router
 from routers.customers import router as customers_router
 from routers.system_settings import router as system_settings_router
 from routers.launcher import router as launcher_router
+from routers.audit import router as audit_router
 
-# â”€â”€ EAN-13 Validation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── EAN-13 Validation ─────────────────────────────────────────────────────────
 def is_valid_ean13(barcode: str) -> bool:
     s = str(barcode or "").strip()
     if not re.match(r"^\d{13}$", s):
         return False
     total = sum(int(s[i]) * (1 if i % 2 == 0 else 3) for i in range(12))
     return (10 - (total % 10)) % 10 == int(s[12])
+
+logger = logging.getLogger("flowpos")
 
 _telegram_updates_task: asyncio.Task | None = None
 _telegram_polling_error: str | None = None
@@ -126,7 +113,7 @@ def _env_flag(name: str, default: bool = True) -> bool:
 
 
 _ENABLE_TELEGRAM_POLLING = _env_flag("ENABLE_TELEGRAM_POLLING", True)
-_AUTO_APPLY_SQLITE_COMPATIBILITY = _env_flag("AUTO_APPLY_SQLITE_COMPATIBILITY", True)
+_AUTO_MIGRATE = _env_flag("AUTO_MIGRATE", True)
 
 # Local HTTPS/WSS runtime replaces the previous public tunnel flow.
 def _runtime_status_payload(*, db_ok: bool | None = None) -> dict:
@@ -144,7 +131,7 @@ def _runtime_status_payload(*, db_ok: bool | None = None) -> dict:
             "configured": DEFAULT_TIMEZONE,
             "resolved": str(LOCAL_TIMEZONE),
         },
-        "sqlite_compatibility_auto_apply": _AUTO_APPLY_SQLITE_COMPATIBILITY,
+        "auto_migrate": _AUTO_MIGRATE,
         "local_https": {
             "enabled": True,
             "active": not restart_required,
@@ -173,119 +160,6 @@ def _runtime_status_payload(*, db_ok: bool | None = None) -> dict:
     }
     return payload
 
-
-def _ensure_sqlite_compatibility_schema(sync_conn):
-    """Backfill missing columns on legacy SQLite databases.
-
-    The app has historically relied on Base.metadata.create_all(), which creates
-    missing tables but does not alter existing ones. When we add nullable fields
-    to existing tables, old SQLite files can crash on simple SELECTs until the
-    columns exist. This helper applies safe, additive ALTER TABLE statements.
-    """
-    if sync_conn.dialect.name != "sqlite":
-        return
-
-    inspector = inspect(sync_conn)
-
-    products_columns = {col["name"]: col for col in inspector.get_columns("products")}
-    if "default_supplier_id" not in products_columns:
-        sync_conn.execute(text("ALTER TABLE products ADD COLUMN default_supplier_id INTEGER"))
-    if "track_expiry" not in products_columns:
-        sync_conn.execute(text("ALTER TABLE products ADD COLUMN track_expiry BOOLEAN DEFAULT 0"))
-    if "track_batch" not in products_columns:
-        sync_conn.execute(text("ALTER TABLE products ADD COLUMN track_batch BOOLEAN DEFAULT 0"))
-    if "is_sellable" not in products_columns:
-        sync_conn.execute(text("ALTER TABLE products ADD COLUMN is_sellable BOOLEAN DEFAULT 1"))
-        sync_conn.execute(text("UPDATE products SET is_sellable = 1 WHERE is_sellable IS NULL"))
-
-    # Existing products that already had an expiry date should transparently opt in.
-    sync_conn.execute(text("UPDATE products SET track_expiry = 1 WHERE expiry_date IS NOT NULL AND COALESCE(track_expiry, 0) = 0"))
-
-    sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_products_default_supplier ON products(default_supplier_id)"))
-    sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_products_is_sellable ON products(is_sellable)"))
-    sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_products_active_sellable_name ON products(is_active, is_sellable, name)"))
-    sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_products_category_active ON products(category_id, is_active)"))
-    sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_invoices_cancelled_created ON invoices(is_cancelled, created_at)"))
-    sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_invoices_cashier_created ON invoices(cashier_id, created_at)"))
-    sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_invoices_payment_created ON invoices(payment_method, created_at)"))
-    sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_stock_movements_product_created ON stock_movements(product_id, created_at)"))
-    sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_stock_movements_created ON stock_movements(created_at)"))
-    sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_product_batches_product_available_expiry ON product_batches(product_id, available_quantity, expiry_date)"))
-
-    invoices_columns = {col["name"] for col in inspector.get_columns("invoices")}
-    if "invoice_sent_to_telegram" not in invoices_columns:
-        sync_conn.execute(text("ALTER TABLE invoices ADD COLUMN invoice_sent_to_telegram BOOLEAN DEFAULT 0"))
-    if "invoice_telegram_sent_at" not in invoices_columns:
-        sync_conn.execute(text("ALTER TABLE invoices ADD COLUMN invoice_telegram_sent_at DATETIME"))
-    if "invoice_telegram_delivery_status" not in invoices_columns:
-        sync_conn.execute(text("ALTER TABLE invoices ADD COLUMN invoice_telegram_delivery_status VARCHAR(20)"))
-
-    sessions_columns = {col["name"] for col in inspector.get_columns("sessions")}
-    if "mobile_bootstrap_token" not in sessions_columns:
-        sync_conn.execute(text("ALTER TABLE sessions ADD COLUMN mobile_bootstrap_token VARCHAR(255)"))
-    if "mobile_bootstrap_expires_at" not in sessions_columns:
-        sync_conn.execute(text("ALTER TABLE sessions ADD COLUMN mobile_bootstrap_expires_at DATETIME"))
-    sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_sessions_mobile_bootstrap_token ON sessions(mobile_bootstrap_token)"))
-
-    barcode_col = products_columns.get("barcode")
-    stock_col = products_columns.get("stock")
-    min_stock_col = products_columns.get("min_stock")
-    stock_type = type(stock_col["type"]).__name__ if stock_col else ""
-    min_stock_type = type(min_stock_col["type"]).__name__ if min_stock_col else ""
-    needs_decimal_stock = stock_type == "INTEGER" or min_stock_type == "INTEGER"
-    if (barcode_col and not barcode_col.get("nullable", True)) or needs_decimal_stock:
-        sync_conn.execute(text("PRAGMA foreign_keys=OFF"))
-        sync_conn.execute(text("DROP INDEX IF EXISTS idx_products_barcode"))
-        sync_conn.execute(text("DROP INDEX IF EXISTS idx_products_is_active"))
-        sync_conn.execute(text("DROP INDEX IF EXISTS idx_products_is_sellable"))
-        sync_conn.execute(text("DROP INDEX IF EXISTS idx_products_default_supplier"))
-        sync_conn.execute(text("ALTER TABLE products RENAME TO products_legacy"))
-        sync_conn.execute(text("""
-            CREATE TABLE products (
-                id INTEGER NOT NULL PRIMARY KEY,
-                barcode VARCHAR(100) UNIQUE,
-                name VARCHAR(200) NOT NULL,
-                name_en VARCHAR(200),
-                category_id INTEGER,
-                default_supplier_id INTEGER,
-                buy_price NUMERIC(10, 2) DEFAULT 0,
-                price NUMERIC(10, 2) NOT NULL,
-                stock NUMERIC(10, 3) DEFAULT 0,
-                min_stock NUMERIC(10, 3) DEFAULT 5,
-                unit VARCHAR(20) DEFAULT 'Ù‚Ø·Ø¹Ø©',
-                is_weighted BOOLEAN DEFAULT 0,
-                is_sellable BOOLEAN DEFAULT 1,
-                track_expiry BOOLEAN DEFAULT 0,
-                track_batch BOOLEAN DEFAULT 0,
-                image VARCHAR(500),
-                expiry_date DATETIME,
-                is_active BOOLEAN DEFAULT 1,
-                created_at DATETIME,
-                updated_at DATETIME,
-                FOREIGN KEY(category_id) REFERENCES categories (id),
-                FOREIGN KEY(default_supplier_id) REFERENCES suppliers (id)
-            )
-        """))
-        sync_conn.execute(text("""
-            INSERT INTO products (
-                id, barcode, name, name_en, category_id, default_supplier_id,
-                buy_price, price, stock, min_stock, unit, is_weighted, is_sellable,
-                track_expiry, track_batch, image, expiry_date, is_active,
-                created_at, updated_at
-            )
-            SELECT
-                id, barcode, name, name_en, category_id, default_supplier_id,
-                buy_price, price, stock, min_stock, unit, is_weighted, COALESCE(is_sellable, 1),
-                track_expiry, track_batch, image, expiry_date, is_active,
-                created_at, updated_at
-            FROM products_legacy
-        """))
-        sync_conn.execute(text("DROP TABLE products_legacy"))
-        sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode)"))
-        sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_products_is_active ON products(is_active)"))
-        sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_products_is_sellable ON products(is_sellable)"))
-        sync_conn.execute(text("CREATE INDEX IF NOT EXISTS idx_products_default_supplier ON products(default_supplier_id)"))
-        sync_conn.execute(text("PRAGMA foreign_keys=ON"))
 
 def _get_lan_ip() -> str:
     return get_lan_ip()
@@ -371,27 +245,27 @@ async def _poll_telegram_customer_updates():
                             },
                         )
                 except Exception as exc:
-                    print(f"telegram customer update processing failed: {exc}")
+                    logger.warning("telegram customer update processing failed: %s", exc.__class__.__name__)
         except Exception as exc:
-            _telegram_polling_error = str(exc)
-            print(f"telegram customer polling failed: {exc}")
+            # نص الخطأ قد يحوي رابط البوت (ومعه التوكن)، و/health متاح بلا تسجيل دخول
+            _telegram_polling_error = exc.__class__.__name__
+            logger.warning("telegram customer polling failed: %s", exc.__class__.__name__)
 
         await asyncio.sleep(1)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _telegram_updates_task
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-        if _AUTO_APPLY_SQLITE_COMPATIBILITY:
-            await conn.run_sync(_ensure_sqlite_compatibility_schema)
-    print("local HTTPS/WSS mode active on port 8000; public tunnel runtime is disabled.")
+    setup_logging()
+    if _AUTO_MIGRATE:
+        await asyncio.to_thread(upgrade_database, SYNC_DATABASE_URL)
+    logger.info("local HTTPS/WSS mode active; public tunnel runtime is disabled")
     if _ENABLE_TELEGRAM_POLLING and os.getenv("TELEGRAM_BOT_TOKEN"):
         _telegram_updates_task = asyncio.create_task(_poll_telegram_customer_updates())
     elif _ENABLE_TELEGRAM_POLLING:
-        print("Telegram polling enabled, but TELEGRAM_BOT_TOKEN is not configured.")
+        logger.warning("Telegram polling enabled, but TELEGRAM_BOT_TOKEN is not configured")
     else:
-        print("Telegram polling disabled by ENABLE_TELEGRAM_POLLING=false.")
+        logger.info("Telegram polling disabled by ENABLE_TELEGRAM_POLLING=false")
     yield
     if _telegram_updates_task:
         _telegram_updates_task.cancel()
@@ -401,8 +275,8 @@ async def lifespan(app: FastAPI):
             pass
         _telegram_updates_task = None
 
-# â”€â”€ App â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-app = FastAPI(title="Ø³Ø±ÙŠØ¹ API", version="2.0.0", lifespan=lifespan)
+# ── App ───────────────────────────────────────────────────────────────────────
+app = FastAPI(title="سريع API", version="2.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -454,27 +328,27 @@ def _license_blocked_html(payload: dict) -> HTMLResponse:
     )
 
     if reason == "trial_expired":
-        heading = "Ø§Ù†ØªÙ‡Øª Ø§Ù„ÙØªØ±Ø© Ø§Ù„ØªØ¬Ø±ÙŠØ¨ÙŠØ©"
-        message = "ØªÙ… Ø¥ÙŠÙ‚Ø§Ù Ø§Ù„ÙˆØµÙˆÙ„ Ø¥Ù„Ù‰ Ø§Ù„Ù†Ø¸Ø§Ù… Ø­ØªÙ‰ ÙŠØªÙ… Ø¥Ø¯Ø®Ø§Ù„ Ø±Ù…Ø² ØªÙØ¹ÙŠÙ„ ØµØ§Ù„Ø­ Ù„Ù‡Ø°Ø§ Ø§Ù„Ù…ØªØ¬Ø± ÙˆÙ‡Ø°Ø§ Ø§Ù„Ø¬Ù‡Ø§Ø²."
-        action_label = "Ø·Ù„Ø¨ Ø§Ù„ØªÙØ¹ÙŠÙ„"
+        heading = "انتهت الفترة التجريبية"
+        message = "تم إيقاف الوصول إلى النظام حتى يتم إدخال رمز تفعيل صالح لهذا المتجر وهذا الجهاز."
+        action_label = "طلب التفعيل"
     elif reason == "license_expired":
-        heading = "Ø§Ù†ØªÙ‡Ù‰ Ø§Ù„Ø§Ø´ØªØ±Ø§Ùƒ"
-        message = "Ø§Ù†ØªÙ‡Øª ØµÙ„Ø§Ø­ÙŠØ© Ø§Ù„Ø§Ø´ØªØ±Ø§Ùƒ Ø§Ù„Ø­Ø§Ù„ÙŠØŒ ÙˆÙŠØ¬Ø¨ Ø¥Ø¯Ø®Ø§Ù„ Ø±Ù…Ø² ØªØ¬Ø¯ÙŠØ¯ Ø¬Ø¯ÙŠØ¯ Ù‚Ø¨Ù„ Ù…ØªØ§Ø¨Ø¹Ø© Ø§Ø³ØªØ®Ø¯Ø§Ù… Ø§Ù„Ù†Ø¸Ø§Ù…."
-        action_label = "Ø·Ù„Ø¨ Ø§Ù„ØªØ¬Ø¯ÙŠØ¯"
+        heading = "انتهى الاشتراك"
+        message = "انتهت صلاحية الاشتراك الحالي، ويجب إدخال رمز تجديد جديد قبل متابعة استخدام النظام."
+        action_label = "طلب التجديد"
     else:
-        heading = "Ø§Ù„Ù†Ø¸Ø§Ù… Ø¨Ø­Ø§Ø¬Ø© Ø¥Ù„Ù‰ ØªÙØ¹ÙŠÙ„"
-        message = "Ù„Ø§ ÙŠÙ…ÙƒÙ† Ù…ØªØ§Ø¨Ø¹Ø© Ø§Ù„Ø¯Ø®ÙˆÙ„ Ù…Ù† Ø§Ù„Ø±Ø§Ø¨Ø· Ø§Ù„Ù…Ø¨Ø§Ø´Ø± Ù‚Ø¨Ù„ ØªÙØ¹ÙŠÙ„ Ø§Ù„Ù†Ø³Ø®Ø© Ø§Ù„Ø­Ø§Ù„ÙŠØ© Ù…Ù† Ø®Ù„Ø§Ù„ Ø§Ù„Ù„Ø§Ù†Ø´Ø±."
-        action_label = "Ø·Ù„Ø¨ Ø§Ù„ØªÙØ¹ÙŠÙ„"
+        heading = "النظام بحاجة إلى تفعيل"
+        message = "لا يمكن متابعة الدخول من الرابط المباشر قبل تفعيل النسخة الحالية من خلال اللانشر."
+        action_label = "طلب التفعيل"
 
-    expiry_line = f"<div class='meta-row'><strong>Ø§Ù†ØªÙ‡Ø§Ø¡ Ø§Ù„ØªØ±Ø®ÙŠØµ:</strong><span>{expires_at}</span></div>" if expires_at else ""
-    term_line = f"<div class='meta-row'><strong>Ù†ÙˆØ¹ Ø§Ù„Ø§Ø´ØªØ±Ø§Ùƒ:</strong><span>{subscription_term}</span></div>" if subscription_term else ""
+    expiry_line = f"<div class='meta-row'><strong>انتهاء الترخيص:</strong><span>{expires_at}</span></div>" if expires_at else ""
+    term_line = f"<div class='meta-row'><strong>نوع الاشتراك:</strong><span>{subscription_term}</span></div>" if subscription_term else ""
 
     html = f"""<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Ø³Ø±ÙŠØ¹ | Ø§Ù„ÙˆØµÙˆÙ„ Ù…ÙˆÙ‚ÙˆÙ</title>
+  <title>سريع | الوصول موقوف</title>
   <style>
     :root {{
       color-scheme: light;
@@ -580,17 +454,17 @@ def _license_blocked_html(payload: dict) -> HTMLResponse:
 </head>
 <body>
   <main class="shell">
-    <div class="eyebrow">Ø³Ø±ÙŠØ¹ | Ø§Ù„ØªÙØ¹ÙŠÙ„</div>
+    <div class="eyebrow">سريع | التفعيل</div>
     <h1>{heading}</h1>
     <p>{message}</p>
     <div class="meta">
-      <div class="meta-row"><strong>Ø§Ù„Ø­Ø§Ù„Ø©:</strong><span>{payload.get("license_status") or "blocked"}</span></div>
+      <div class="meta-row"><strong>الحالة:</strong><span>{payload.get("license_status") or "blocked"}</span></div>
       {term_line}
       {expiry_line}
     </div>
     <div class="actions">
-      <a class="btn btn-primary" href="{renewal_url}" target="_blank" rel="noreferrer">{action_label} Ø¹Ø¨Ø± ÙˆØ§ØªØ³Ø§Ø¨</a>
-      <a class="btn btn-secondary" href="/">Ø§Ù„Ø¹ÙˆØ¯Ø©</a>
+      <a class="btn btn-primary" href="{renewal_url}" target="_blank" rel="noreferrer">{action_label} عبر واتساب</a>
+      <a class="btn btn-secondary" href="/">العودة</a>
     </div>
   </main>
 </body>
@@ -617,8 +491,10 @@ class LicenseGuardMiddleware(BaseHTTPMiddleware):
 
 
 app.add_middleware(LicenseGuardMiddleware)
+# يُضاف أخيراً ليكون الأبعد: يغلّف كل الطلبات ويسجّلها ويعالج الأخطاء غير المتوقعة
+app.add_middleware(RequestContextMiddleware)
 
-# â”€â”€ Static Files â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Static Files ──────────────────────────────────────────────────────────────
 BASE_DIR    = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -643,7 +519,7 @@ MOBILE_REACT_FILE = os.path.join(FRONTEND_DIR, "mobile.html")
 if os.path.exists(FRONTEND_DIR):
     app.mount("/frontend-react", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend-react")
 
-# â”€â”€ Register Routers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Register Routers ──────────────────────────────────────────────────────────
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(products_router)
@@ -659,8 +535,9 @@ app.include_router(inventory_router)
 app.include_router(customers_router)
 app.include_router(system_settings_router)
 app.include_router(launcher_router)
+app.include_router(audit_router)
 
-# â”€â”€ Root & Network Info â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── Root & Network Info ───────────────────────────────────────────────────────
 @app.get("/")
 async def root():
     payload = {"status": "ok"}
@@ -691,7 +568,7 @@ async def ready():
 @app.get("/mobile-react/")
 async def mobile_react():
     if not os.path.exists(MOBILE_REACT_FILE):
-        raise HTTPException(404, "ÙˆØ§Ø¬Ù‡Ø© Ø§Ù„Ù…ÙˆØ¨Ø§ÙŠÙ„ Ø§Ù„Ø­Ø¯ÙŠØ«Ø© ØºÙŠØ± Ù…Ø¨Ù†ÙŠØ© Ø¨Ø¹Ø¯")
+        raise HTTPException(404, "واجهة الموبايل الحديثة غير مبنية بعد")
     return FileResponse(MOBILE_REACT_FILE)
 
 @app.get("/install-ca")
@@ -874,7 +751,7 @@ async def local_mobile_url(_=Depends(get_current_user)):
         "port": port,
     }
 
-# â”€â”€ WebSocket â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ── WebSocket ─────────────────────────────────────────────────────────────────
 manager = ConnectionManager()
 _WS_SESSION_STALE_SECONDS = 300
 _WS_SESSION_RECOVERY_SECONDS = 60 * 60 * 12
@@ -944,9 +821,11 @@ async def _prepare_socket_session(db: AsyncSession, session: CashierSession) -> 
     return session
 
 
-async def _recover_socket_session(db: AsyncSession, session_token: str) -> CashierSession | None:
+async def _recover_socket_session(db: AsyncSession, session_token: str, user_id: int) -> CashierSession | None:
     result = await db.execute(
-        select(CashierSession).where(CashierSession.session_token == session_token).order_by(CashierSession.id.desc())
+        select(CashierSession)
+        .where(CashierSession.session_token == session_token, CashierSession.user_id == user_id)
+        .order_by(CashierSession.id.desc())
     )
     session = result.scalars().first()
     if not session or not _socket_session_can_recover(session):
@@ -1011,32 +890,85 @@ def _mark_scan_id_seen(session_token: str, scan_id: str | None) -> bool:
     bucket[scan_id] = now
     return False
 
+_WS_AUTH_TIMEOUT_SECONDS = 10
+_WS_MAX_MESSAGE_CHARS = 8_192
+
+
+def _parse_socket_message(raw: str) -> dict | None:
+    """رسالة تالفة أو ضخمة تُتجاهل بدل أن تُسقط اتصال الكاشير."""
+    if len(raw) > _WS_MAX_MESSAGE_CHARS:
+        return None
+    try:
+        message = json.loads(raw)
+    except ValueError:
+        return None
+    return message if isinstance(message, dict) else None
+
+
+async def _receive_socket_auth(websocket: WebSocket) -> str | None:
+    try:
+        raw = await asyncio.wait_for(websocket.receive_text(), timeout=_WS_AUTH_TIMEOUT_SECONDS)
+    except (TimeoutError, WebSocketDisconnect, KeyError, RuntimeError):
+        return None
+    message = _parse_socket_message(raw)
+    if not message or message.get("type") != "auth":
+        return None
+    return str(message.get("token") or "").strip() or None
+
+
+async def _authorize_socket(db: AsyncSession, access_token: str | None) -> int | None:
+    if not access_token:
+        return None
+    try:
+        user, _payload = await authenticate_token(db, access_token)
+    except HTTPException:
+        return None
+    return user.id
+
+
+async def _close_socket(websocket: WebSocket, code: int) -> None:
+    try:
+        await websocket.close(code=code)
+    except RuntimeError:
+        pass  # الطرف الآخر أغلق الاتصال قبلنا
+
+
 @app.websocket("/ws/{session_token}")
 async def websocket_endpoint(
     websocket: WebSocket,
     session_token: str,
     db: AsyncSession = Depends(get_db),
 ):
+    """رمز الجلسة في الرابط لا يكفي وحده: أول رسالة يجب أن تكون {"type": "auth", "token": JWT}."""
+    await websocket.accept()
+    access_token = await _receive_socket_auth(websocket)
+    user_id = await _authorize_socket(db, access_token)
+    if user_id is None:
+        await _close_socket(websocket, 4001)
+        return
+
     result = await db.execute(
         select(CashierSession).where(
             CashierSession.session_token == session_token,
+            CashierSession.user_id == user_id,
             CashierSession.is_active == True,
         )
     )
     session = result.scalar_one_or_none()
     if not session:
-        session = await _recover_socket_session(db, session_token)
+        session = await _recover_socket_session(db, session_token, user_id)
         if not session:
-            await websocket.close(code=4001)
+            await _close_socket(websocket, 4001)
             return
 
     session = await _prepare_socket_session(db, session)
     await _mark_session_connected(db, session)
-    await manager.connect(websocket, session.user_id, session_token)
+    manager.register(websocket, session.user_id, session_token)
     try:
         while True:
-            data = await websocket.receive_text()
-            msg = json.loads(data)
+            msg = _parse_socket_message(await websocket.receive_text())
+            if msg is None:
+                continue
             msg_type = msg.get("type")
 
             if msg_type == "scan_barcode":
@@ -1066,11 +998,11 @@ async def websocket_endpoint(
                         Product.barcode == barcode,
                         Product.is_active == True,
                         Product.is_sellable == True,
-                    )
+                    ).execution_options(populate_existing=True)  # السعر والمخزون الحاليان، لا نسخة الاتصال القديمة
                 )
                 product = res.scalar_one_or_none()
 
-                # exact alias â€” FIX 3: ØªØ£ÙƒØ¯ Ø£Ù† Ø§Ù„Ù…Ù†ØªØ¬ Ø§Ù„Ù…Ø±ØªØ¨Ø· Ù†Ø´Ø·
+                # exact alias — FIX 3: تأكد أن المنتج المرتبط نشط
                 if not product:
                     alias = (await db.execute(
                         select(ProductBarcode).where(ProductBarcode.barcode == barcode)
@@ -1081,7 +1013,7 @@ async def websocket_endpoint(
                                 Product.id == alias.product_id,
                                 Product.is_active == True,
                                 Product.is_sellable == True,
-                            )
+                            ).execution_options(populate_existing=True)
                         )).scalar_one_or_none()
 
                 if product:
@@ -1148,6 +1080,10 @@ async def websocket_endpoint(
                 })
 
             elif msg_type == "ping":
+                # إيقاف الموظف أو تغيير كلمة سره يقطع الاتصال المفتوح خلال نبضة واحدة
+                if await _authorize_socket(db, access_token) is None:
+                    await _close_socket(websocket, 4001)
+                    break
                 await _touch_session_presence(db, session)
                 await websocket.send_text(json.dumps({
                     "type": "pong",
@@ -1157,7 +1093,7 @@ async def websocket_endpoint(
     except WebSocketDisconnect:
         pass
     except Exception as exc:
-        print(f"websocket session failed: {exc.__class__.__name__}")
+        logger.warning("websocket session failed: %s", exc.__class__.__name__)
     finally:
         client_type = manager.get_client_type(websocket)
         manager.disconnect(websocket)

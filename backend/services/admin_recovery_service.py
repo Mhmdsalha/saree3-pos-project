@@ -11,7 +11,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_password_hash, verify_password
-from models import Session, StoreProfile, SystemSetting, User
+from models import Session, StoreProfile, User
 from services.system_settings_service import get_system_setting_value, upsert_system_setting
 from services.timezone_service import utc_now
 import telegram_alerts
@@ -388,6 +388,7 @@ async def reset_admin_credentials(
         username_changed = True
 
     admin.hashed_password = get_password_hash(new_password)
+    admin.token_version = int(admin.token_version or 0) + 1
     await db.execute(update(Session).where(Session.user_id == admin.id).values(is_active=False, closed_at=utc_now(), disconnect_reason="admin_recovery_reset"))
     await _set_setting(db, RECOVERY_SESSION_KEY, "", "Consumed admin recovery session")
     await audit_recovery_event(db, action="admin_password_reset_via_recovery", result="success", store_id=status.get("store_id"), installation_id=installation_id, admin_user_id=admin.id)

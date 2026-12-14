@@ -1,34 +1,49 @@
 """router: /invoices/* و /sessions/*"""
-import csv
-import io
-import uuid
 import asyncio
+import csv
+import html
+import io
+import logging
 import secrets
-from datetime import datetime, timedelta
+import uuid
+from datetime import timedelta
 from decimal import Decimal
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func as sqlfunc, and_
+from sqlalchemy import and_, func, func as sqlfunc, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 from database import get_db
-from models import Customer, Invoice, InvoiceItem, Product, Session as CashierSession, User
-from auth import create_access_token
-from schemas import InvoiceCreate, InvoiceOut, SessionOut
+from models import (
+    Customer,
+    Invoice,
+    InvoiceItem,
+    InvoiceItemBatchAllocation,
+    InvoiceReturn,
+    Product,
+    User,
+)
+from models import Session as CashierSession
+from auth import SCOPE_SCANNER, create_access_token
+from schemas import InvoiceCancel, InvoiceCreate, InvoiceOut, SessionOut
 from routers.deps import get_current_user, require_manager
 import telegram_alerts
+from services import audit_service, store_policy
 from services.customer_telegram_service import get_or_create_customer, normalize_phone_number
 from services.inventory_service import (
     allocate_invoice_item_batches,
-    apply_quantity_to_product,
+    change_product_stock,
     create_stock_movement,
     normalize_product_quantity,
+    restore_invoice_item_batches,
 )
 from services.invoice_service import (
     apply_invoice_search as svc_apply_invoice_search,
     build_invoice_conditions as svc_build_invoice_conditions,
+    csv_safe,
     ensure_invoice_access as svc_ensure_invoice_access,
     invoice_to_detail_dict,
     invoice_to_dict as svc_invoice_to_dict,
@@ -40,8 +55,7 @@ from services.invoice_pdf import build_invoice_pdf
 from services.launcher_service import get_store_branding
 from services.timezone_service import to_local, utc_now
 
-if not hasattr(telegram_alerts, "_BOT_TOKEN"):
-    telegram_alerts._BOT_TOKEN = ""
+logger = logging.getLogger(__name__)
 
 _SESSION_STALE_SECONDS = 300
 _MOBILE_BOOTSTRAP_TTL_MINUTES = 5
@@ -156,7 +170,8 @@ async def consume_mobile_bootstrap(
         await db.commit()
         raise HTTPException(410, "انتهت صلاحية طلب ربط الجوال")
 
-    access_token = create_access_token({"sub": str(user.id), "role": user.role})
+    # الجوال يحصل على توكن مسح فقط، لا على صلاحيات حساب الكاشير كاملة
+    access_token = create_access_token(user, scope=SCOPE_SCANNER)
     session.mobile_bootstrap_token = None
     session.mobile_bootstrap_expires_at = None
     session.last_activity_at = now
@@ -185,13 +200,12 @@ VALID_PAYMENT_METHODS = {"cash", "card", "digital"}
 
 @router.get("")
 async def get_invoices(
-    page: int = 1, size: int = 50,
+    page: int = Query(default=1, ge=1), size: int = Query(default=50, ge=1, le=200),
     month: str | None = None, status: str | None = None,
     payment_method: str | None = None, cashier_id: int | None = None,
     search: str | None = None,
     db: AsyncSession = Depends(get_db), user=Depends(get_current_user),
 ):
-    size = min(size, 200)
     offset = (page - 1) * size
     opts = [selectinload(Invoice.items).selectinload(InvoiceItem.product), selectinload(Invoice.cashier)]
     conditions = svc_build_invoice_conditions(user, month, status, payment_method, cashier_id)
@@ -268,16 +282,16 @@ async def export_invoices_csv(
             inv.id,
             date_str,
             time_str,
-            inv.cashier.name if inv.cashier else "—",
-            inv.customer_name or "—",
-            inv.customer_phone or "—",
+            csv_safe(inv.cashier.name if inv.cashier else "—"),
+            csv_safe(inv.customer_name or "—"),
+            csv_safe(inv.customer_phone or "—"),
             pay_map.get(inv.payment_method, inv.payment_method),
             f"{float(inv.total or 0):.2f}",
             f"{float(inv.discount or 0):.2f}",
             f"{float(inv.final_total or 0):.2f}",
             "نعم" if inv.is_paid      else "لا",
             "نعم" if inv.is_cancelled else "لا",
-            products_summary,
+            csv_safe(products_summary),
         ])
 
     output.seek(0)
@@ -370,8 +384,15 @@ async def sync_offline_invoices(
             results.append({"status": "ok", "offline_uuid": data.offline_uuid, "id": res["id"]})
         except HTTPException as e:
             results.append({"status": "error", "offline_uuid": data.offline_uuid, "detail": e.detail})
-        except Exception as e:
-            results.append({"status": "error", "offline_uuid": data.offline_uuid, "detail": str(e)})
+            # create_invoice تعمل rollback فتنتهي صلاحية كائن المستخدم؛ بدون refresh تفشل كل الفواتير التالية
+            await db.refresh(user)
+        except Exception:
+            logger.exception("offline invoice sync failed (offline_uuid=%s)", data.offline_uuid)
+            await db.rollback()
+            await db.refresh(user)
+            results.append({
+                "status": "error", "offline_uuid": data.offline_uuid, "detail": "تعذرت مزامنة هذه الفاتورة، ستُعاد المحاولة",
+            })
     return results
 
 
@@ -394,6 +415,7 @@ async def create_invoice(
             )
         ).scalar_one_or_none()
         if existing_offline:
+            svc_ensure_invoice_access(existing_offline, user)
             return svc_invoice_to_dict(existing_offline)
 
     try:
@@ -466,7 +488,14 @@ async def create_invoice(
             raise HTTPException(400, "الخصم لا يمكن أن يكون سالبًا")
         if discount > total:
             raise HTTPException(400, "الخصم لا يمكن أن يكون أكبر من إجمالي الفاتورة")
+        if user.role == "cashier" and discount > 0:
+            max_percent = store_policy.cashier_max_discount_percent()
+            if svc_q2(discount) > svc_q2(Decimal(str(total)) * Decimal(str(max_percent)) / 100):
+                raise HTTPException(403, f"خصم الكاشير محدد بـ {max_percent:g}% من الفاتورة، يلزم مشرف أو مدير لخصم أكبر")
         final = float(svc_q2(max(0.0, total - discount)))
+
+        if not data.is_paid and not ((data.customer_name or "").strip() or (data.customer_phone or "").strip()):
+            raise HTTPException(400, "الفاتورة الآجلة تحتاج اسم العميل أو رقم هاتفه")
 
         invoice = Invoice(
             cashier_id=user.id,
@@ -499,7 +528,7 @@ async def create_invoice(
             )
             db.add(invoice_item)
             await db.flush()
-            apply_quantity_to_product(p, quantity, False)
+            await change_product_stock(db, p, prepared["quantity"], False)
             used_batch_allocations = await allocate_invoice_item_batches(
                 db,
                 product=p,
@@ -551,52 +580,46 @@ async def create_invoice(
             # ── الإرسال التلقائي للفاتورة بناءً على الإعدادات ──
             auto_send = await telegram_alerts.get_system_setting("telegram_auto_send_invoices", "false")
             if auto_send and auto_send.lower() == "true":
-                items_summary = "\n".join([
-                    f"▫️ {products_map[it.product_id].name} ×{it.quantity} ="
-                    f" {float(Decimal(str(float(products_map[it.product_id].price) * float(it.quantity))).quantize(Decimal('0.00')))}"
-                    for it in data.items
-                ])
+                items_summary = "\n".join(
+                    f"▫️ {html.escape(entry['product'].name)} ×{float(entry['quantity']):g} = {float(entry['subtotal']):.2f}"
+                    for entry in prepared_items
+                )
                 asyncio.create_task(telegram_alerts.alert_invoice_details(
                     invoice.id, float(invoice.final_total), cashier_name,
                     items_summary, invoice.customer_name
                 ))
 
         except Exception:
-            pass  # الإشعارات اختيارية — لا توقف عملية البيع
+            logger.warning("invoice notification failed", exc_info=True)  # لا توقف عملية البيع
 
-    except HTTPException:
-        await db.rollback(); raise
-    except Exception as exc:
+    except IntegrityError:
+        # طلبان متزامنان بنفس offline_uuid: الثاني يُرجع الفاتورة الأولى بدل خطأ
         await db.rollback()
-        raise HTTPException(500, f"خطأ في إنشاء الفاتورة: {exc}")
+        duplicate = None
+        if data.offline_uuid:
+            await db.refresh(user)
+            duplicate = (
+                await db.execute(
+                    select(Invoice)
+                    .where(Invoice.offline_uuid == data.offline_uuid)
+                    .options(selectinload(Invoice.items).selectinload(InvoiceItem.product), selectinload(Invoice.cashier))
+                )
+            ).scalar_one_or_none()
+        if duplicate is None:
+            raise
+        svc_ensure_invoice_access(duplicate, user)
+        return svc_invoice_to_dict(duplicate)
+    except Exception:
+        # تفاصيل الأخطاء غير المتوقعة تُسجَّل في RequestContextMiddleware ولا تصل إلى العميل
+        await db.rollback()
+        raise
 
     inv = (await db.execute(
         select(Invoice).where(Invoice.id == invoice.id)
         .options(selectinload(Invoice.items).selectinload(InvoiceItem.product))
     )).scalar_one()
 
-    return {
-        "id": inv.id, "cashier_id": inv.cashier_id,
-        "customer_name": inv.customer_name, "customer_phone": inv.customer_phone,
-        "invoice_sent_to_telegram": bool(inv.invoice_sent_to_telegram),
-        "invoice_telegram_sent_at": inv.invoice_telegram_sent_at,
-        "invoice_telegram_delivery_status": inv.invoice_telegram_delivery_status,
-        "payment_method": inv.payment_method,
-        "total": float(inv.total or 0), "discount": float(inv.discount or 0),
-        "final_total": float(inv.final_total or 0),
-        "is_cancelled": inv.is_cancelled, "is_paid": inv.is_paid,
-        "created_at": inv.created_at,
-        "items": [{
-            "id": it.id, "product_id": it.product_id,
-            "quantity": float(it.quantity or 0), "price": float(it.price or 0),
-            "subtotal": float(it.subtotal or 0),
-            "product_name":    it.product.name    if it.product else None,
-            "product_barcode": it.product.barcode if it.product else None,
-            "product_unit": it.product.unit if it.product else None,
-            "product_unit_price": float(it.product.price or 0) if it.product else None,
-            "product_is_weighted": bool(it.product.is_weighted) if it.product else None,
-        } for it in inv.items],
-    }
+    return invoice_to_detail_dict(inv)
 
 
 @router.get("/{invoice_id}", response_model=InvoiceOut)
@@ -621,6 +644,80 @@ async def mark_invoice_paid(
     if not inv:
         raise HTTPException(404, "الفاتورة غير موجودة")
     svc_ensure_invoice_access(inv, user)
-    inv.is_paid = True
+    if inv.is_cancelled:
+        raise HTTPException(409, "الفاتورة ملغاة")
+    if not inv.is_paid:
+        inv.is_paid = True
+        audit_service.record(
+            db, user_id=user.id, action="invoice.mark_paid", entity_type="invoice", entity_id=inv.id,
+            before={"is_paid": False}, after={"is_paid": True, "final_total": inv.final_total},
+        )
     await db.commit()
     return {"ok": True}
+
+
+@router.post("/{invoice_id}/cancel")
+async def cancel_invoice(
+    invoice_id: int,
+    data: InvoiceCancel,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_manager),
+):
+    """يلغي الفاتورة ويعيد بضاعتها للمخزون ودفعاتها. مع وجود مرتجع سابق يُستخدم الإرجاع بدل الإلغاء."""
+    try:
+        claimed = await db.execute(
+            update(Invoice)
+            .where(Invoice.id == invoice_id, func.coalesce(Invoice.is_cancelled, False) == False)
+            .values(is_cancelled=True)
+            .execution_options(synchronize_session=False)
+        )
+        inv = (
+            await db.execute(
+                select(Invoice)
+                .where(Invoice.id == invoice_id)
+                .options(
+                    selectinload(Invoice.items).selectinload(InvoiceItem.product),
+                    selectinload(Invoice.items)
+                    .selectinload(InvoiceItem.batch_allocations)
+                    .selectinload(InvoiceItemBatchAllocation.batch),
+                )
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if not inv:
+            raise HTTPException(404, "الفاتورة غير موجودة")
+        if claimed.rowcount != 1:
+            raise HTTPException(409, "الفاتورة ملغاة مسبقًا")
+        has_returns = (
+            await db.execute(select(InvoiceReturn.id).where(InvoiceReturn.original_invoice_id == inv.id).limit(1))
+        ).scalar_one_or_none()
+        if has_returns:
+            raise HTTPException(409, "على هذه الفاتورة مرتجع سابق، استخدم الإرجاع للبنود المتبقية بدل الإلغاء")
+
+        for item in inv.items:
+            await change_product_stock(db, item.product, item.quantity, True)
+            movement = {
+                "quantity": item.quantity,
+                "reference_id": inv.id,
+                "reference_type": "invoice",
+                "movement_type": "sale_cancel",
+                "created_by": user.id,
+                "unit_cost": item.product.buy_price,
+                "reason": f"إلغاء الفاتورة #{inv.id}: {data.reason}",
+            }
+            if not await restore_invoice_item_batches(db, invoice_item=item, **movement):
+                await create_stock_movement(db, product_id=item.product_id, **movement)
+
+        inv.cancelled_by = user.id
+        inv.cancelled_at = utc_now()
+        inv.cancel_reason = data.reason
+        audit_service.record(
+            db, user_id=user.id, action="invoice.cancel", entity_type="invoice", entity_id=inv.id,
+            before={"is_cancelled": False, "final_total": inv.final_total, "is_paid": inv.is_paid},
+            after={"is_cancelled": True, "reason": data.reason},
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    return {"ok": True, "id": invoice_id, "is_cancelled": True}

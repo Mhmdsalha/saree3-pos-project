@@ -38,15 +38,15 @@ export function ReturnsPage() {
 
   const returnMutation = useMutation({
     mutationFn: async (payload: ReturnCreatePayload) => {
-      return apiRequest('/returns', {
+      return apiRequest<{ total_refunded: number }>('/returns', {
         method: 'POST',
         body: JSON.stringify(payload),
       })
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
       setQuantities({})
       setReason('')
-      publishNotice('تم تنفيذ الإرجاع بنجاح.', 'success')
+      publishNotice(`تم الإرجاع. المبلغ المسترد للزبون: ${formatMoneyWithCurrency(Number(result.total_refunded || 0))}`, 'success')
       if (invoiceId !== null) {
         queryClient.invalidateQueries({ queryKey: ['returns', 'invoice', invoiceId] })
         queryClient.invalidateQueries({ queryKey: ['returns', 'history', invoiceId] })
@@ -84,7 +84,7 @@ export function ReturnsPage() {
   }, [invoiceQuery.data, returnedMap])
 
   const preview = useMemo(() => {
-    return rows.reduce(
+    const selected = rows.reduce(
       (acc, row) => {
         const qty = Number(quantities[row.id] || 0)
         if (qty > 0) {
@@ -98,7 +98,12 @@ export function ReturnsPage() {
       },
       { total: 0, items: [] as Array<{ invoice_item_id: number; quantity: number }> },
     )
-  }, [rows, quantities])
+    // The customer gets back what they paid, so the invoice discount is deducted in proportion (same rule as the server).
+    const gross = Number(invoiceQuery.data?.total || 0)
+    const paid = Number(invoiceQuery.data?.final_total || 0)
+    const refundable = Math.max(0, paid - Number(invoiceQuery.data?.returned_amount || 0))
+    return { items: selected.items, total: gross > 0 ? Math.min((selected.total * paid) / gross, refundable) : 0 }
+  }, [rows, quantities, invoiceQuery.data])
 
   const loadInvoice = () => {
     const nextId = Number(invoiceIdInput || 0)

@@ -5,23 +5,26 @@ router: /auth/*
 import os
 import time
 from collections import defaultdict
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from database import get_db
-from models import User
+from models import RevokedToken, User
 from schemas import UserOut
-from auth import create_access_token, verify_password
+from auth import create_access_token, get_password_hash, token_lifetime, verify_password, verify_token
+from routers.deps import extract_token
+from services.request_context import client_ip_from_scope
+from services.timezone_service import utc_now
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 _COOKIE_NAME = "pos_token"
 _IS_SECURE   = os.getenv("COOKIE_SECURE", "false").lower() == "true"
-_TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "false").lower() == "true"
 _COOKIE_DOMAIN = os.getenv("COOKIE_DOMAIN", "").strip() or None
 _COOKIE_SAMESITE = os.getenv("COOKIE_SAMESITE", "lax").strip().lower()
 
@@ -54,13 +57,11 @@ def _clear_failures(ip: str) -> None:
 
 
 def _client_ip_from_request(request: Request) -> str:
-    if _TRUST_PROXY_HEADERS:
-        forwarded_for = request.headers.get("X-Forwarded-For", "").strip()
-        if forwarded_for:
-            first_hop = forwarded_for.split(",")[0].strip()
-            if first_hop:
-                return first_hop
-    return request.client.host if request.client else "unknown"
+    return client_ip_from_scope(request.scope)
+
+
+# يُتحقق منه عند اسم مستخدم غير موجود حتى لا يكشف زمن الرد الأسماء الموجودة
+_DUMMY_HASH = get_password_hash("timing-equalizer")
 
 
 @router.post("/login")
@@ -76,7 +77,8 @@ async def login(
     result = await db.execute(select(User).where(User.username == form.username))
     user = result.scalar_one_or_none()
 
-    if not user or not verify_password(form.password, user.hashed_password):
+    password_ok = verify_password(form.password, user.hashed_password if user else _DUMMY_HASH)
+    if not user or not password_ok:
         _record_failure(client_ip)   # سجّل المحاولة الفاشلة
         raise HTTPException(status_code=401, detail="بيانات الدخول غير صحيحة")
 
@@ -84,7 +86,7 @@ async def login(
         raise HTTPException(status_code=403, detail="الحساب موقف")
 
     _clear_failures(client_ip)      # نجاح — امسح سجل الفشل
-    token = create_access_token({"sub": str(user.id), "role": user.role})
+    token = create_access_token(user)
 
     resp = JSONResponse(content={
         "access_token": token,
@@ -97,15 +99,27 @@ async def login(
         secure=_IS_SECURE,
         samesite=_COOKIE_SAMESITE,
         domain=_COOKIE_DOMAIN,
-        max_age=7 * 24 * 3600,
+        max_age=int(token_lifetime().total_seconds()),
         path="/",
     )
     return resp
 
 
 @router.post("/logout")
-async def logout():
-    """مسح الـ cookie عند تسجيل الخروج"""
+async def logout(request: Request, db: AsyncSession = Depends(get_db)):
+    """يبطل التوكن الحالي على السيرفر ويمسح الـ cookie. لا يفشل إن كان التوكن منتهياً أصلاً."""
+    token = extract_token(request)
+    payload = None
+    if token:
+        try:
+            payload = verify_token(token)
+        except HTTPException:
+            payload = None
+    if payload and payload.get("jti"):
+        await db.execute(delete(RevokedToken).where(RevokedToken.expires_at < utc_now()))
+        expires_at = datetime.fromtimestamp(int(payload["exp"]), timezone.utc).replace(tzinfo=None)
+        await db.merge(RevokedToken(jti=payload["jti"], expires_at=expires_at))
+        await db.commit()
     resp = JSONResponse(content={"ok": True})
     resp.delete_cookie(key=_COOKIE_NAME, path="/", domain=_COOKIE_DOMAIN)
     return resp

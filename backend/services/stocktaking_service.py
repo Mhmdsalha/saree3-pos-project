@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-from datetime import datetime
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from models import Product, ProductBatch, StockCount, StockCountItem
+from services import audit_service
 from services.inventory_service import (
-    apply_quantity_to_product,
+    change_product_stock,
     create_stock_movement,
     normalize_product_quantity,
     product_system_quantity,
@@ -128,14 +128,17 @@ async def approve_stock_count(db: AsyncSession, count_id: int, approver_id: int)
     stock_count = await get_stock_count(db, count_id)
     if not stock_count:
         raise HTTPException(404, "جلسة الجرد غير موجودة")
-    if stock_count.status != "submitted":
+    claimed = await db.execute(
+        update(StockCount)
+        .where(StockCount.id == count_id, StockCount.status == "submitted")
+        .values(status="approved")
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
         raise HTTPException(400, "لا يمكن اعتماد الجرد قبل إرساله")
 
+    adjustments = []
     for item in stock_count.items:
-        diff = None
-        if diff == 0:
-            continue
-
         product = (await db.execute(select(Product).where(Product.id == item.product_id))).scalar_one_or_none()
         if not product:
             raise HTTPException(404, f"المنتج غير موجود: {item.product_id}")
@@ -150,7 +153,8 @@ async def approve_stock_count(db: AsyncSession, count_id: int, approver_id: int)
             continue
 
         movement_type = "adjustment_in" if diff > 0 else "adjustment_out"
-        apply_quantity_to_product(product, abs(diff), diff > 0)
+        await change_product_stock(db, product, abs(diff), diff > 0)
+        adjustments.append({"product_id": product.id, "from": float(current_system_quantity), "to": float(counted_quantity)})
 
         if item.batch_id:
             batch = (await db.execute(select(ProductBatch).where(ProductBatch.id == item.batch_id))).scalar_one_or_none()
@@ -176,6 +180,10 @@ async def approve_stock_count(db: AsyncSession, count_id: int, approver_id: int)
     stock_count.status = "approved"
     stock_count.approved_by = approver_id
     stock_count.approved_at = utc_now()
+    audit_service.record(
+        db, user_id=approver_id, action="stock_count.approve", entity_type="stock_count", entity_id=stock_count.id,
+        after={"adjustments": adjustments},
+    )
     stock_count.updated_at = utc_now()
     await db.commit()
     return await get_stock_count(db, stock_count.id)

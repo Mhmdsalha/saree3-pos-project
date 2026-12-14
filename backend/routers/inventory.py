@@ -11,6 +11,7 @@ from services.inventory_service import (
     build_inventory_overview,
     build_near_expiry,
     build_stock_movements,
+    ledger_mismatches,
 )
 from services.stocktaking_service import approve_stock_count, create_stock_count, get_stock_count, submit_stock_count, update_stock_count
 
@@ -86,6 +87,13 @@ async def inventory_movements(
         date_to=date_to,
         limit=limit,
     )
+
+
+@router.get("/ledger-check")
+async def inventory_ledger_check(db: AsyncSession = Depends(get_db), _=Depends(require_manager)):
+    """يتحقق أن مخزون كل منتج = مجموع حركاته. أي فرق يعني كتابة للمخزون خارج السجل."""
+    mismatches = await ledger_mismatches(db)
+    return {"ok": not mismatches, "mismatches": mismatches}
 
 
 @router.get("/low-stock")

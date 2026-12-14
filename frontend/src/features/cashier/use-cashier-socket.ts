@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { resolveWsOrigin } from '@/lib/api-client'
-import { getStoredSessionSnapshot } from '@/lib/auth'
+import { getStoredSessionSnapshot, getStoredUser } from '@/lib/auth'
 import {
   hasProcessedScanReceipt,
   rememberProcessedScanReceipt,
@@ -10,6 +10,7 @@ import {
   clearIntervalRef,
   clearTimerRef,
   payloadMatchesSession,
+  sendSocketAuth,
   WS_PING_INTERVAL_MS,
   WS_PONG_TIMEOUT_MS,
   WS_WATCHDOG_INTERVAL_MS,
@@ -114,6 +115,7 @@ export function useCashierSocket({ onProductFound, onCustomerTelegramStatus }: U
           return
         }
         lastSocketActivityRef.current = Date.now()
+        sendSocketAuth(ws, getStoredUser()?.token)
         ws.send(JSON.stringify({ type: 'desktop_ready', session: sessionToken }))
         clearTimerRef(reconnectTimerRef)
         clearIntervalRef(heartbeatRef)

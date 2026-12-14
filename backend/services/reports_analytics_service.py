@@ -287,7 +287,7 @@ async def build_reports_dashboard(
         for method_key, invoice_ids in payment_invoice_sets.items():
             payment_methods[method_key]["count"] = len(invoice_ids)
 
-    for invoice_item, invoice, product, category in sale_item_rows:
+    for invoice_item, _invoice, product, category in sale_item_rows:
         product_entry = product_metrics.setdefault(
             product.id,
             {

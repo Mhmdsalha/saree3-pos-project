@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy import or_
 
 from models import Invoice, User, Session as CashierSession
-from services.timezone_service import local_month_range
+from services.timezone_service import local_iso, local_month_range
 
 
 def q2(value) -> Decimal:
@@ -13,6 +13,12 @@ def q2(value) -> Decimal:
 
 def q3(value) -> Decimal:
     return Decimal(str(value or 0)).quantize(Decimal("0.001"))
+
+
+def csv_safe(value) -> str:
+    """Excel ينفّذ الخلايا التي تبدأ بهذه الرموز كمعادلة؛ اسم زبون مثل "=HYPERLINK(...)" يصبح خطراً."""
+    text = str(value)
+    return f"'{text}" if text.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")) else text
 
 
 def session_last_seen(session: CashierSession):
@@ -64,7 +70,7 @@ def invoice_to_dict(inv):
         "customer_name": inv.customer_name,
         "customer_phone": inv.customer_phone,
         "invoice_sent_to_telegram": bool(inv.invoice_sent_to_telegram),
-        "invoice_telegram_sent_at": inv.invoice_telegram_sent_at.isoformat() if inv.invoice_telegram_sent_at else None,
+        "invoice_telegram_sent_at": local_iso(inv.invoice_telegram_sent_at),
         "invoice_telegram_delivery_status": inv.invoice_telegram_delivery_status,
         "payment_method": inv.payment_method,
         "total": float(inv.total or 0),
@@ -75,7 +81,7 @@ def invoice_to_dict(inv):
         "is_cancelled": inv.is_cancelled,
         "is_paid": inv.is_paid,
         "is_returned": bool(inv.is_returned),
-        "created_at": inv.created_at.isoformat(),
+        "created_at": local_iso(inv.created_at),
         "items": [
             {
                 "id": item.id,
@@ -101,7 +107,7 @@ def invoice_to_detail_dict(inv):
         "customer_name": inv.customer_name,
         "customer_phone": inv.customer_phone,
         "invoice_sent_to_telegram": bool(inv.invoice_sent_to_telegram),
-        "invoice_telegram_sent_at": inv.invoice_telegram_sent_at,
+        "invoice_telegram_sent_at": local_iso(inv.invoice_telegram_sent_at),
         "invoice_telegram_delivery_status": inv.invoice_telegram_delivery_status,
         "payment_method": inv.payment_method,
         "total": float(inv.total or 0),
@@ -109,7 +115,9 @@ def invoice_to_detail_dict(inv):
         "final_total": float(inv.final_total or 0),
         "is_cancelled": inv.is_cancelled,
         "is_paid": inv.is_paid,
-        "created_at": inv.created_at,
+        "is_returned": bool(inv.is_returned),
+        "returned_amount": float(inv.returned_amount or 0),
+        "created_at": local_iso(inv.created_at),
         "items": [
             {
                 "id": item.id,
