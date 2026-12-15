@@ -789,3 +789,27 @@ export type AnomalyEvidence = {
   amount: number | null
   note: string | null
 }
+
+export type AssistantStatus = {
+  // null: no key on the server, only the ready questions work
+  provider: string | null
+  ready_questions: string[]
+}
+
+export type AssistantColumn = {
+  name: string
+  label: string
+  kind: 'money' | 'quantity' | 'count' | 'percent' | 'date' | 'text'
+}
+
+export type AssistantAnswer = {
+  question: string
+  source: 'ready' | 'model'
+  answerable: boolean
+  answer: string | null
+  explanation: string
+  sql: string | null
+  columns: AssistantColumn[]
+  rows: Array<Array<string | number | null>>
+  truncated: boolean
+}

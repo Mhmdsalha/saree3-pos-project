@@ -111,6 +111,9 @@ def main() -> None:
         # تُطبَّق الـ migrations عند الإقلاع، فيجب أن تُشحن مع الـ sidecar
         "--add-data",
         f"{backend_dir / 'alembic'};alembic_scripts",
+        # وصف البيانات الذي يُرسل إلى نموذج الـ AI
+        "--add-data",
+        f"{backend_dir / 'ai'};ai",
         "--collect-submodules",
         "alembic",
         "--collect-all",
