@@ -18,8 +18,10 @@ import time
 import unicodedata
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
+
+from services.timezone_service import to_local
 
 VIEWS = frozenset({
     "v_sales_lines", "v_invoices", "v_returns", "v_stock", "v_product_daily_sales", "v_daily_sales",
@@ -28,7 +30,7 @@ VIEWS = frozenset({
 FUNCTIONS = frozenset({
     "abs", "ar", "avg", "ceil", "ceiling", "coalesce", "count", "cume_dist", "date", "datetime", "dense_rank",
     "first_value", "floor", "glob", "group_concat", "ifnull", "iif", "instr", "julianday", "lag", "last_value", "lead",
-    "length", "like", "lower", "ltrim", "max", "min", "ntile", "nullif", "percent_rank", "rank", "replace", "round",
+    "length", "like", "local_hour", "lower", "ltrim", "max", "min", "ntile", "nullif", "percent_rank", "rank", "replace", "round",
     "row_number", "rtrim", "sign", "strftime", "substr", "substring", "sum", "time", "total", "trim", "upper",
 })
 MAX_ROWS = 500
@@ -60,11 +62,20 @@ class QueryResult:
 
 
 def normalize_arabic(value) -> str | None:
-    """أحمد = احمد، وقهوة = قهوه: الناس تكتب أسماء المنتجات بأكثر من شكل."""
+    """أحمد = احمد، وقهوة = قهوه، والمشروبات = مشروبات: الناس تكتب الأسماء بأكثر من شكل."""
     if value is None:
         return None
     text = _TASHKEEL.sub("", unicodedata.normalize("NFKC", str(value)))
-    return " ".join(text.translate(_LETTERS).lower().split())
+    words = (word[2:] if word.startswith("ال") and len(word) > 4 else word for word in text.split())
+    return " ".join(words).translate(_LETTERS).lower()
+
+
+def local_hour(value) -> int | None:
+    """ساعة المتجر (0-23) لوقت UTC محفوظ. SQLite لا يعرف المناطق الزمنية ولا التوقيت الصيفي."""
+    try:
+        return to_local(datetime.fromisoformat(value)).hour
+    except (TypeError, ValueError):
+        return None
 
 
 def _json_safe(cell):
@@ -138,6 +149,7 @@ def run_query(database: str | Path, sql: str, today: date) -> QueryResult:
         }
         _check_text(sql, tables)
         connection.create_function("ar", 1, normalize_arabic, deterministic=True)
+        connection.create_function("local_hour", 1, local_hour, deterministic=True)
         connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _MAX_VALUE_BYTES)
         connection.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
         connection.set_authorizer(_guard(_view_columns(connection)))

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sys
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -29,6 +30,8 @@ _TIMEOUT = httpx.Timeout(45, connect=8)
 _MAX_REPLY_TOKENS = 3000
 _CACHE_SIZE = 200
 _transport: httpx.AsyncBaseTransport | None = None  # تستبدله الاختبارات بخدمة وهمية
+# الانتظار القصير أريح للمدير من رسالة خطأ؛ الأطول منه يعني انتهاء حد اليوم
+_MAX_WAIT_SECONDS = 30
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 _SCHEMA = {
@@ -65,20 +68,49 @@ You never see the query results. Reply with JSON only, using these fields:
   (products, invoices, customers, users, categories, suppliers, purchases, sessions...) anywhere, not even as an alias:
   write invoice_count, not invoices. Round money to 2 decimals. Return only the columns that answer the question, names
   instead of IDs, with the most important row first. Use LIMIT 1 only when the question asks for a single item.
-- answer: one short Arabic sentence that states the result using placeholders from the FIRST row, for example
+- answer: one short sentence in simple standard Arabic that states the result using placeholders from the FIRST row, for example
   "الأكثر مبيعاً: {product_name}، بكمية {qty}." Never write a number or name you were not given. Use "" if one row cannot
   summarize the result.
-- explanation: one or two Arabic sentences on how it was calculated: the period, and what is included or excluded.
+- explanation: one or two short sentences in simple standard Arabic, for a shop owner: the period in plain words
+  ("من السبت إلى الجمعة الماضيين"), and what is included or excluded. Never mention views, columns, parameters or SQL.
 - columns: every output column in order, with a short Arabic label and its kind: money, quantity, count, percent
   (already multiplied by 100), date or text.
 
 Definitions the owner expects:
-- "مبيعات" with no other detail is sales_total from v_daily_sales; "صافي" is net_sales.
+- "مبيعات" is after discount and before returns: sales_total from v_daily_sales, or final_total from v_invoices when the
+  question is per cashier, customer or payment method. Use net_sales or net_total only for "صافي" and for unpaid amounts.
+- "كاش" and "بطاقة" as money received need is_paid = 1, because an unpaid invoice also has a payment_method.
+- "كم مرتجع", "كم فاتورة", "كم إلغاء" and "كم طلبية" count documents, not their product rows.
 - "ربح" is an estimate: SUM(net_qty * (unit_price - current_unit_cost)) where current_unit_cost > 0. Say it is an estimate.
 - "أكثر المنتجات مبيعاً" ranks by quantity (net_qty) unless the question is about money.
 - "الشهر الماضي" is the previous calendar month; "آخر 30 يوم" includes today.
+- "زبون" and "زباين" questions (top customers, how many customers) skip walk-in sales: add customer_id IS NOT NULL.
+- "زحمة" and "أزحم" mean the number of invoices, from v_invoices.
 - "دين" is in v_customer_debts. A period in the future has no data.
 """
+
+
+_PER_PRODUCT_VIEW = re.compile(r"\b(v_returns|v_sales_lines|v_purchase_lines|v_stock_movements)\b", re.IGNORECASE)
+_COUNT_ROWS = re.compile(r"\bcount\s*\(\s*\*\s*\)", re.IGNORECASE)
+_PLAIN_ARABIC_MATCH = re.compile(r"(?:=|<>|!=|\bin\s*\(|\blike)\s*'[^']*[\u0621-\u064a]", re.IGNORECASE)
+
+# عمود بلا ar() مقابل نص موحّد الكتابة
+_ONE_SIDED_MATCH = re.compile(r"\w\s*(?:=|\blike)\s*(?:'%'\s*\|\|\s*)?ar\s*\(", re.IGNORECASE)
+_UNPAID = re.compile(r"\bis_paid\s*=\s*0", re.IGNORECASE)
+
+
+def _likely_mistake(sql: str) -> str | None:
+    """أخطاء تنفّذ بلا اعتراض وتعطي رقماً خاطئاً يبدو طبيعياً؛ نطلب من النموذج مراجعتها مرة واحدة."""
+    if _PLAIN_ARABIC_MATCH.search(sql) or _ONE_SIDED_MATCH.search(sql):
+        return "Compare Arabic names with ar() on both sides and LIKE, because the stored spelling may differ."
+    if (view := _PER_PRODUCT_VIEW.search(sql)) and _COUNT_ROWS.search(sql):
+        return (
+            f"COUNT(*) counts the product rows of {view[1]}, not documents. Use COUNT(DISTINCT return_id, invoice_id, purchase_id"
+            " or reference_id), whichever fits. If the question really is about product rows, write COUNT(1)."
+        )
+    if _UNPAID.search(sql) and "final_total" in sql and "net_total" not in sql:
+        return "Use net_total for unpaid amounts: the customer does not owe for returned goods."
+    return None
 
 
 class AssistantError(Exception):
@@ -115,14 +147,18 @@ def system_prompt() -> str:
     return _INSTRUCTIONS + "\n" + "\n".join(part for part in sections if part.startswith(wanted))
 
 
+def _retry_after(response: httpx.Response) -> float:
+    try:
+        return max(0.0, float(response.headers.get("retry-after", "")))
+    except ValueError:
+        return 0.0
+
+
 def _provider_error(response: httpx.Response) -> AssistantError:
     if response.status_code in (401, 403):
         return AssistantError(400, "خدمة الذكاء الاصطناعي رفضت المفتاح. تأكد من قيمته في ملف .env على السيرفر. الأسئلة الجاهزة تعمل دونه.")
     if response.status_code == 429:
-        try:
-            seconds = float(response.headers.get("retry-after", ""))
-        except ValueError:
-            seconds = 0
+        seconds = _retry_after(response)
         wait = "بعد قليل" if not seconds else f"بعد {max(1, round(seconds))} ثانية" if seconds < 90 else f"بعد {round(seconds / 60)} دقيقة"
         return AssistantError(429, f"وصلت إلى الحد المجاني للخدمة. جرّب {wait}، أو استخدم الأسئلة الجاهزة.")
     if response.status_code == 404:
@@ -133,6 +169,14 @@ def _provider_error(response: httpx.Response) -> AssistantError:
 
 
 async def _post(settings: AiSettings, body: dict) -> httpx.Response:
+    response = await _post_once(settings, body)
+    if response.status_code == 429 and 0 < (seconds := _retry_after(response)) <= _MAX_WAIT_SECONDS:
+        await asyncio.sleep(seconds + 0.5)
+        response = await _post_once(settings, body)
+    return response
+
+
+async def _post_once(settings: AiSettings, body: dict) -> httpx.Response:
     headers = {"Authorization": f"Bearer {settings.api_key}"}
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT, transport=_transport) as client:
@@ -192,6 +236,8 @@ async def _ask_model(settings: AiSettings, database: str, question: str, today: 
         if not answerable:
             return Outcome(plan, None, "model")
         try:
+            if attempt == 1 and (mistake := _likely_mistake(plan.sql)):
+                raise QueryError(mistake)
             return Outcome(plan, await asyncio.to_thread(run_query, database, plan.sql, today), "model")
         except QueryError as exc:
             logger.info("استعلام مرفوض (محاولة %s): %s", attempt, exc)

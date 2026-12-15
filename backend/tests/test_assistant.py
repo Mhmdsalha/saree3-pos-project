@@ -118,6 +118,28 @@ def test_arabic_spelling_variants_match(store):
     assert normalize_arabic("قَهْوَة  أَحْمَد") == normalize_arabic("قهوه احمد")
     sql = "SELECT product_name FROM v_stock WHERE ar(product_name) LIKE '%' || ar('احمد') || '%'"
     assert run_query(store, sql, TODAY).rows == [["شاي أحمد"]]
+    assert normalize_arabic("المشروبات الغازية") == normalize_arabic("مشروبات غازيه")
+
+
+def test_local_hour_follows_daylight_saving(store):
+    sql = "SELECT local_hour('2026-12-01 10:30:00') AS winter, local_hour('2026-07-01 10:30:00') AS summer, local_hour('x') AS bad"
+    assert run_query(store, sql, TODAY).rows == [[12, 13, None]]
+
+
+@pytest.mark.parametrize("sql, mistaken", [
+    ("SELECT COUNT(*) AS n FROM v_stock WHERE category = 'المشروبات'", True),
+    ("SELECT COUNT(*) AS n FROM v_stock WHERE category IN ('مشروبات')", True),
+    ("SELECT COUNT(*) AS n FROM v_stock WHERE supplier LIKE '%' || ar('النظافة') || '%'", True),
+    ("SELECT COUNT(*) AS n FROM v_stock WHERE ar(category) LIKE '%' || ar('المشروبات') || '%'", False),
+    ("SELECT COUNT(*) AS n FROM v_returns", True),
+    ("SELECT COUNT(DISTINCT return_id) AS n FROM v_returns", False),
+    ("SELECT COUNT(*) AS n FROM v_invoices WHERE payment_method = 'cash'", False),
+    ("SELECT SUM(final_total) AS t FROM v_invoices WHERE is_paid = 0", True),
+    ("SELECT SUM(net_total) AS t FROM v_invoices WHERE is_paid = 0", False),
+    ("SELECT CASE WHEN stock = 0 THEN 'نافد' ELSE 'متوفر' END AS state FROM v_stock", False),
+])
+def test_queries_that_run_but_mislead_are_sent_back(sql, mistaken):
+    assert bool(ai_assistant._likely_mistake(sql)) is mistaken
 
 
 @pytest.mark.parametrize("day", [date(2026, 3, 31), date(2026, 12, 1), date(2024, 2, 29)])
@@ -246,6 +268,31 @@ async def test_rejected_query_is_repaired_once(live, configured):  # noqa: F811
     assert not configured.replies
 
 
+async def test_misleading_query_is_reviewed_once_then_trusted(live, configured):  # noqa: F811
+    http, _, token, _ = live
+    configured.plan("SELECT COUNT(*) AS n FROM v_returns")
+    configured.plan("SELECT COUNT(*) AS n FROM v_returns")
+    assert (await ask(http, token, "كم سطر مرتجع عندي؟")).json()["rows"] == [[0]]
+    assert "product rows" in json.loads(configured.requests[1].content)["messages"][-1]["content"]
+
+
+async def test_short_rate_limit_is_waited_out(live, configured, monkeypatch):  # noqa: F811
+    http, _, token, _ = live
+    waits = []
+
+    async def no_sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(ai_assistant.asyncio, "sleep", no_sleep)
+    configured.replies.append(httpx.Response(429, headers={"retry-after": "12"}))
+    configured.plan("SELECT COUNT(*) AS n FROM v_stock")
+    assert (await ask(http, token, "كم منتج عندي؟")).status_code == 200
+    configured.replies.append(httpx.Response(429, headers={"retry-after": "600"}))
+    response = await ask(http, token, "كم منتج ناقص عندي؟")
+    assert response.status_code == 429 and "10 دقيقة" in response.json()["detail"]
+    assert waits == [12.5]
+
+
 async def test_question_outside_the_data(live, configured):  # noqa: F811
     http, _, token, _ = live
     configured.plan("", answerable=False)
@@ -256,7 +303,7 @@ async def test_question_outside_the_data(live, configured):  # noqa: F811
 @pytest.mark.parametrize("reply, status, words", [
     (httpx.ConnectError("offline"), 503, "الإنترنت"),
     (httpx.ReadTimeout("slow"), 504, "تأخر"),
-    (httpx.Response(429, headers={"retry-after": "7"}), 429, "7 ثانية"),
+    (httpx.Response(429, headers={"retry-after": "40"}), 429, "40 ثانية"),
     (httpx.Response(429, headers={"retry-after": "soon"}), 429, "الحد المجاني"),
     (httpx.Response(401), 400, "المفتاح"),
     (httpx.Response(404), 502, "AI_MODEL"),

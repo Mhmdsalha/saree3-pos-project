@@ -9,12 +9,16 @@
 - **Engine: SQLite.** Use `date()`, `strftime()`, `julianday()`. No `AT TIME ZONE`, `ILIKE` or `::date`.
 - **Dates:** `*_date` columns hold the store's **local** date (`YYYY-MM-DD`), already computed with daylight saving.
   Use them for day, week and month questions. `*_utc` columns are for ordering only.
+- **Hour of day:** `local_hour(created_at_utc)` gives the store's local hour (0 to 23). Never use `strftime('%H')` on a UTC column.
 - `weekday`: 0 = Sunday … 5 = Friday, 6 = Saturday. "This week" means Saturday through Friday.
 - **"Today":** use the parameter `:today`, the store's local date. `'now'` and `CURRENT_DATE` are UTC and are rejected.
-- **Names:** people spell Arabic names in several ways. Match them with `ar()`, which unifies the spelling:
-  `ar(product_name) LIKE '%' || ar('قهوة') || '%'`.
+- **Names:** people write Arabic names in several ways. Compare every product, category, supplier, customer or cashier name
+  with `ar()` on both sides, never with a plain `=`: `ar(category) LIKE '%' || ar('المشروبات') || '%'`.
 - **Cancelled invoices** are excluded everywhere except `v_invoices` (`is_cancelled = 1`) and `v_daily_sales.cancelled_count`.
 - **Money** is in the store currency (`store_profiles.currency`). `final_total` is after discount, `net_total` after returns.
+- **Rows are not documents:** `v_sales_lines`, `v_returns`, `v_purchase_lines` and `v_stock_movements` have one row per product.
+  Count invoices, returns or cancellations with `COUNT(DISTINCT invoice_id)` (or `return_id`, `purchase_id`, `reference_id`), and
+  never sum an invoice total after joining to them.
 - **Booleans** are `0` or `1`.
 - **Never** query base tables. The views hold no passwords, tokens or phone numbers.
 - Always add `LIMIT` (at most 500) to queries that return rows.
@@ -35,7 +39,8 @@
 ### `v_invoices`: one row per invoice, cancelled ones included
 invoice_id, sold_date, created_at_utc, cashier_id, cashier_name, customer_id, customer_name, payment_method,
 gross_total (before discount), discount, final_total, returned_amount, net_total, is_paid, is_cancelled,
-cancelled_at_utc, cancelled_by, cancel_reason, lines_count.
+cancelled_at_utc, cancelled_by (a user ID; for the name use `user_name` of the `sale_cancel` rows in `v_stock_movements`,
+where `reference_id` is the invoice), cancel_reason, lines_count.
 
 ### `v_returns`: one row per returned product
 return_id, return_date, returned_at_utc, invoice_id, sold_date, days_after_sale, product_id, product_name, qty,
