@@ -33,6 +33,13 @@ python backend/scripts/license_admin.py issue-license `
   --expiry-date 2027-05-02T15:30:00
 ```
 
+عرض سجل رمز صادر، أو إلغاؤه:
+
+```powershell
+python backend/scripts/license_admin.py get-license --license-id <license_id>
+python backend/scripts/license_admin.py revoke-license --license-id <license_id> --reason "..."
+```
+
 فحص محتوى رمز تفعيل:
 
 ```powershell
