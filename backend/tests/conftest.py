@@ -38,8 +38,12 @@ def no_real_ai_key(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def isolate_license_state(tmp_path, monkeypatch):
+    from services import license_local_protection_service
     from services.license_local_protection_service import clear_protected_license_state
     from services.timezone_service import clear_trusted_time_cache
+
+    # مفتاح سجل خاص بالاختبارات: المفتاح الحقيقي يخص البرنامج المثبّت على الجهاز نفسه، ومسحه يمس ترخيصه
+    monkeypatch.setattr(license_local_protection_service, "REGISTRY_ROOT", r"Software\Saree\Launcher\LicenseTests")
 
     config_dir = tmp_path / ".flowpos-config"
     config_dir.mkdir(parents=True, exist_ok=True)

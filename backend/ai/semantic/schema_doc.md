@@ -20,7 +20,9 @@
   meaning: شو / ايش / إيش / وش / ايه = what; قديش / أديش / كام / كم = how much or how many; وين = where; مين = who;
   ليش = why; هالشهر / هذا الشهر = this month; هالأسبوع / هالجمعة = this week; اليوم / هاليوم = today;
   مبارح / امبارح / أمس = yesterday; الشهر الماضي / الشهر اللي فات / الشهر الفائت = last month; بعنا / بعت / انباع = sold;
-  رجّعوا / مرتجع = returned; زباين / زبائن = customers; مصاري / فلوس = money; دين / ديون / عليه = unpaid debt;
+  رجّع / رجع / رجّعوا / ارجاع / مرتجع = a return (`v_returns`), even when the question says رجّع فاتورة;
+  ألغى / لغى / اتلغت / انلغت / ملغية = a cancellation (`v_invoices.is_cancelled`). Returns and cancellations are never the same thing;
+  زباين / زبائن = customers; مصاري / فلوس = money; دين / ديون / عليه = unpaid debt;
   أكثر / أكتر / اكثر = most; أقل / أقلّ = least; خلص / نفد / مخلص = out of stock. Never refuse a question only because of its wording.
 - **Names:** people write Arabic names in several ways. Compare every product, category, supplier, customer or cashier name
   with `ar()` on both sides, never with a plain `=`: `ar(category) LIKE '%' || ar('المشروبات') || '%'`.
