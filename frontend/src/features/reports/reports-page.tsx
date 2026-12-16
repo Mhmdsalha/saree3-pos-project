@@ -117,6 +117,12 @@ export function ReportsPage() {
   const dashboard = dashboardQuery.data
   const topProducts = dashboard?.tables.top_products ?? []
   const categoryPerformance = dashboard?.tables.category_performance ?? []
+  // ساعات الليل بلا مبيعات لا تضيف شيئاً للرسم: نعرض من أول ساعة فيها بيع إلى آخرها
+  const hourlySales = useMemo(() => {
+    const points = dashboard?.series.hourly_sales ?? []
+    const active = points.flatMap((point, index) => (point.gross_sales > 0 || point.invoices > 0 ? [index] : []))
+    return active.length ? points.slice(active[0], active[active.length - 1] + 1) : points
+  }, [dashboard?.series.hourly_sales])
   const alerts = dashboard?.alerts
 
   const summaryChips = useMemo(() => {
@@ -384,13 +390,13 @@ export function ReportsPage() {
             </ChartCard>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]">
-            <ChartCard title="النشاط حسب الساعة" subtitle="يساعد على معرفة ساعات الذروة اليومية." contentClassName="h-[300px]">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)] xl:items-start">
+            <ChartCard title="النشاط حسب الساعة" subtitle="يساعد على معرفة ساعات الذروة اليومية." contentClassName="h-[340px]">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={dashboard.series.hourly_sales}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e6edf7" />
-                  <XAxis dataKey="label" stroke="#708197" interval={1} angle={-20} textAnchor="end" height={56} />
-                  <YAxis stroke="#708197" />
+                <BarChart data={hourlySales} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e6edf7" vertical={false} />
+                  <XAxis dataKey="label" stroke="#708197" interval="preserveStartEnd" minTickGap={8} tick={{ fontSize: 12 }} height={32} />
+                  <YAxis stroke="#708197" width={48} tick={{ fontSize: 12 }} tickFormatter={formatCompactNumber} />
                   <RechartsTooltip formatter={(value) => formatMoneyWithCurrency(Number(value ?? 0))} />
                   <Bar dataKey="gross_sales" name="إجمالي المبيعات" fill="#f57c00" radius={[8, 8, 0, 0]} isAnimationActive={false} />
                 </BarChart>
@@ -410,7 +416,8 @@ export function ReportsPage() {
                 </div>
               </div>
 
-              <div className="mt-4 grid gap-3">
+              {/* القائمتان جنباً إلى جنب وتمرّران داخلياً، فلا تمطّ البطاقة ولا ما بجانبها */}
+              <div className="mt-4 grid gap-3 md:grid-cols-2">
                 <AlertSection title="أولوية المخزون" items={alerts?.low_stock ?? []} emptyMessage="لا توجد منتجات منخفضة أو نافدة ضمن الفلتر الحالي." />
                 <AlertSection title="أولوية الصلاحية" items={alerts?.near_expiry ?? []} emptyMessage="لا توجد منتجات قريبة من الانتهاء ضمن الفلتر الحالي." />
               </div>
@@ -506,6 +513,12 @@ function PresetButton({
   )
 }
 
+const compactNumber = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
+
+function formatCompactNumber(value: number) {
+  return compactNumber.format(value)
+}
+
 function ChartCard({
   title,
   subtitle,
@@ -547,12 +560,15 @@ function AlertSection({
 }) {
   return (
     <Card className="rounded-[24px] p-4">
-      <div className="mb-3 text-sm font-black">{title}</div>
+      <div className="mb-3 flex items-center justify-between text-sm font-black">
+        <span>{title}</span>
+        {items.length ? <span className="text-xs font-bold text-[var(--text-muted)]">{items.length}</span> : null}
+      </div>
       {items.length ? (
-        <div className="grid gap-2">
+        <div className="grid max-h-[262px] gap-2 overflow-y-auto pe-1">
           {items.map((item) => (
-            <div key={`${title}-${item.id}`} className="rounded-[18px] border border-[var(--line)] bg-[var(--muted)] px-3 py-3">
-              <div className="font-bold">{item.name}</div>
+            <div key={`${title}-${item.id}`} className="rounded-[16px] border border-[var(--line)] bg-[var(--muted)] px-3 py-2">
+              <div className="truncate font-bold" title={item.name}>{item.name}</div>
               <div className="mt-1 text-xs text-[var(--text-muted)]">
                 {item.stock != null ? `المخزون ${formatQuantity(item.stock)}` : ''}
                 {item.min_stock != null ? ` • الحد الأدنى ${formatQuantity(item.min_stock)}` : ''}
