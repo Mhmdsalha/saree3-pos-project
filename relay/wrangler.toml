@@ -7,7 +7,7 @@ compatibility_date = "2026-12-01"
 # ثم ضع الـ id الذي يطبعه هنا.
 [[kv_namespaces]]
 binding = "USAGE"
-id = "PUT_THE_ID_FROM_THE_COMMAND_ABOVE_HERE"
+id = "75ddcfd0106949bab9b52488c5b2d88e"
 
 [vars]
 # بالترتيب: إن بلغ الأول حده في الدقيقة يُجرَّب التالي
