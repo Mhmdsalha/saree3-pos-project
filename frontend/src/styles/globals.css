@@ -130,3 +130,9 @@ select {
   object-fit: contain;
   filter: drop-shadow(0 10px 28px rgba(245, 124, 0, 0.18));
 }
+
+/* الرسوم ترسم LTR لتصح محاذاة المحاور، والتلميح ووسيلة الإيضاح تبقيان عربيتين */
+.reports-chart .recharts-tooltip-wrapper,
+.reports-chart .recharts-legend-wrapper {
+  direction: rtl;
+}

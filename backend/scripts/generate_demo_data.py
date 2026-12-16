@@ -94,6 +94,19 @@ FAMILY_NAMES = ["الخطيب", "النجار", "العلي", "حداد", "من�
                 "يونس", "البزور", "دويكات", "الأحمد", "سليمان", "زيدان", "عابد", "حمدان", "نصار", "جابر"]
 SUPPLIERS = ["شركة الأمل للتوزيع", "مؤسسة الريان التجارية", "الوطنية للمواد الغذائية", "شركة الجودة للألبان",
              "مخابز الطاحونة", "مزارع الخير", "دار النظافة للمنظفات", "التوزيع الحديث"]
+
+
+def unique_name(first: str, family: str, used: set[str]) -> str:
+    """اسم لا يتكرر، بلا سحب عشوائي إضافي: المتاجر المولّدة ببذرة معيّنة تبقى كما هي في بقية بياناتها."""
+    start = FAMILY_NAMES.index(family)
+    for step in range(len(FAMILY_NAMES)):
+        name = f"{first} {FAMILY_NAMES[(start + step) % len(FAMILY_NAMES)]}"
+        if name not in used:
+            break
+    used.add(name)
+    return name
+
+
 WEEKDAY_FACTOR = {0: 0.92, 1: 0.90, 2: 0.95, 3: 1.15, 4: 1.45, 5: 1.30, 6: 0.95}   # Python: 0=الإثنين … 4=الجمعة
 HOUR_WEIGHTS = {7: 2, 8: 4, 9: 6, 10: 8, 11: 9, 12: 9, 13: 7, 14: 5, 15: 5, 16: 6, 17: 8, 18: 10,
                 19: 11, 20: 10, 21: 8, 22: 5, 23: 2}
@@ -145,9 +158,9 @@ class Gen:
         created = self.ts(self.utc(start_local - timedelta(days=30)))
         self.users = {}
         for username, name, role, num in [
-            ("manager", "مدير المتجر", "admin", None), ("supervisor1", "سامر المشرف", "supervisor", None),
-            ("cashier1", "أحمد الكاشير", "cashier", 1), ("cashier2", "ليلى الكاشير", "cashier", 2),
-            ("cashier3", "خالد الكاشير", "cashier", 3), ("cashier4", "رنا الكاشير", "cashier", 4),
+            ("manager", "وسيم الخطيب", "admin", None), ("supervisor1", "سامر حداد", "supervisor", None),
+            ("cashier1", "أحمد قاسم", "cashier", 1), ("cashier2", "ليلى يونس", "cashier", 2),
+            ("cashier3", "خالد النجار", "cashier", 3), ("cashier4", "رنا عابد", "cashier", 4),
         ]:
             uid = self.nid("users")
             self.users[username] = uid
@@ -216,10 +229,10 @@ class Gen:
         self.supplier_of = {cid: s for s in self.suppliers for cid in s["cats"]}
 
         self.customers = []
-        used_phones = set()
+        used_phones, used_names = set(), set()
         for _ in range(self.a.customers):
             cid = self.nid("customers")
-            name = f"{self.r.choice(FIRST_NAMES)} {self.r.choice(FAMILY_NAMES)}"
+            name = unique_name(self.r.choice(FIRST_NAMES), self.r.choice(FAMILY_NAMES), used_names)
             while (phone := f"059{self.r.randint(1000000, 9999999)}") in used_phones:
                 pass
             used_phones.add(phone)

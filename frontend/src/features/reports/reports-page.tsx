@@ -267,8 +267,8 @@ export function ReportsPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={dashboard.series.sales_over_time}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e6edf7" />
-                  <XAxis dataKey="label" stroke="#708197" />
-                  <YAxis stroke="#708197" />
+                  <XAxis dataKey="label" stroke="#708197" tick={{ fontSize: 12 }} />
+                  <YAxis stroke="#708197" width={52} tick={{ fontSize: 12 }} tickFormatter={formatCompactNumber} />
                   <RechartsTooltip formatter={(value) => formatMoneyWithCurrency(Number(value ?? 0))} />
                   <Legend />
                   <Line type="monotone" dataKey="gross_sales" name="إجمالي المبيعات" stroke="#f57c00" strokeWidth={3} dot={false} isAnimationActive={false} />
@@ -311,8 +311,8 @@ export function ReportsPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={dashboard.series.returns_vs_sales}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e6edf7" />
-                  <XAxis dataKey="label" stroke="#708197" />
-                  <YAxis stroke="#708197" />
+                  <XAxis dataKey="label" stroke="#708197" tick={{ fontSize: 12 }} />
+                  <YAxis stroke="#708197" width={52} tick={{ fontSize: 12 }} tickFormatter={formatCompactNumber} />
                   <RechartsTooltip formatter={(value) => formatMoneyWithCurrency(Number(value ?? 0))} />
                   <Legend />
                   <Bar dataKey="net_sales" name="صافي المبيعات" fill="#f57c00" radius={[8, 8, 0, 0]} isAnimationActive={false} />
@@ -324,12 +324,12 @@ export function ReportsPage() {
             <ChartCard title="أفضل 10 منتجات" subtitle="الترتيب هنا حسب صافي الكمية بعد خصم المرتجعات." contentClassName="h-[320px]">
               {dashboard.series.top_products.length ? (
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={dashboard.series.top_products} layout="vertical" margin={{ right: 16, left: 16 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e6edf7" />
-                    <XAxis type="number" stroke="#708197" />
-                    <YAxis dataKey="name" type="category" width={120} stroke="#708197" />
+                  <BarChart data={dashboard.series.top_products} layout="vertical" margin={{ right: 8, left: 8 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e6edf7" horizontal={false} />
+                    <XAxis type="number" stroke="#708197" reversed tick={{ fontSize: 12 }} tickFormatter={formatCompactNumber} />
+                    <YAxis dataKey="name" type="category" orientation="right" width={170} stroke="#708197" tick={{ fontSize: 12 }} interval={0} />
                     <RechartsTooltip formatter={(value) => formatQuantity(Number(value ?? 0))} />
-                    <Bar dataKey="net_qty" name="صافي الكمية" radius={[0, 8, 8, 0]} isAnimationActive={false}>
+                    <Bar dataKey="net_qty" name="صافي الكمية" radius={[8, 0, 0, 8]} isAnimationActive={false}>
                       {dashboard.series.top_products.map((entry, index) => (
                         <Cell key={entry.product_id || entry.name} fill={stableColorForKey(entry.product_id || entry.name, index)} />
                       ))}
@@ -348,8 +348,8 @@ export function ReportsPage() {
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={dashboard.series.category_performance}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#e6edf7" />
-                    <XAxis dataKey="category_name" stroke="#708197" />
-                    <YAxis stroke="#708197" />
+                    <XAxis dataKey="category_name" stroke="#708197" tick={{ fontSize: 12 }} interval={0} angle={-30} textAnchor="end" height={64} />
+                    <YAxis stroke="#708197" width={52} tick={{ fontSize: 12 }} tickFormatter={formatCompactNumber} />
                     <RechartsTooltip formatter={(value) => formatMoneyWithCurrency(Number(value ?? 0))} />
                     <Bar dataKey="net_revenue" name="صافي الإيراد" radius={[8, 8, 0, 0]} isAnimationActive={false}>
                       {dashboard.series.category_performance.map((entry, index) => (
@@ -536,7 +536,8 @@ function ChartCard({
         <div className="text-lg font-black">{title}</div>
         <div className="text-sm text-[var(--text-muted)]">{subtitle}</div>
       </div>
-      <div className={contentClassName}>{children}</div>
+      {/* Recharts يحسب محاذاة النصوص خطأ داخل صفحة RTL، فتتراكب الأسماء والأرقام على المحاور */}
+      <div className={`reports-chart ${contentClassName ?? ''}`} dir="ltr">{children}</div>
     </Card>
   )
 }
