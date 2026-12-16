@@ -14,6 +14,8 @@
 - **"Today":** use the parameter `:today`, the store's local date. `'now'` and `CURRENT_DATE` are UTC and are rejected.
 - **Names:** people write Arabic names in several ways. Compare every product, category, supplier, customer or cashier name
   with `ar()` on both sides, never with a plain `=`: `ar(category) LIKE '%' || ar('المشروبات') || '%'`.
+- **Kinds of products** (قهوة، رز، حليب، دجاج) are usually words in `product_name`; categories are broad groups such as drinks or
+  dairy. When a question names a kind, match both: `(ar(product_name) LIKE '%' || ar('قهوة') || '%' OR ar(category) LIKE '%' || ar('قهوة') || '%')`.
 - **Cancelled invoices** are excluded everywhere except `v_invoices` (`is_cancelled = 1`) and `v_daily_sales.cancelled_count`.
 - **Money** is in the store currency (`store_profiles.currency`). `final_total` is after discount, `net_total` after returns.
 - **Rows are not documents:** `v_sales_lines`, `v_returns`, `v_purchase_lines` and `v_stock_movements` have one row per product.

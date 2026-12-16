@@ -426,3 +426,48 @@ async def test_relay_limits_are_explained_to_the_visitor(live, relayed, reply, s
     assert words in response.json()["detail"]
     assert ".env" not in response.json()["detail"]
     assert len(relayed.requests) == 1, "a long relay wait is not retried"
+
+
+async def test_a_name_filter_that_matches_nothing_is_corrected_once(live, configured):  # noqa: F811
+    http, maker, token, _ = live
+    async with maker() as session:
+        product = await make_product(session, name="قهوة عربية", stock=20)
+    await sell(http, token, product, 4)
+    # الخطأ الذي رآه المستخدم: "قهوة" في الفئة، وهي في اسم المنتج
+    configured.plan(
+        "SELECT SUM(net_qty) AS qty FROM v_sales_lines WHERE ar(category) LIKE '%' || ar('قهوة') || '%'",
+        answer="بعنا {qty}.", columns=[{"name": "qty", "label": "الكمية", "kind": "quantity"}],
+    )
+    configured.plan(
+        "SELECT SUM(net_qty) AS qty FROM v_sales_lines WHERE ar(product_name) LIKE '%' || ar('قهوة') || '%'"
+        " OR ar(category) LIKE '%' || ar('قهوة') || '%'",
+        answer="بعنا {qty}.", columns=[{"name": "qty", "label": "الكمية", "kind": "quantity"}],
+    )
+    body = (await ask(http, token, "كم بعنا قهوة؟")).json()
+    assert body["answer"] == "بعنا 4."
+    assert "matched nothing" in json.loads(configured.requests[1].content)["messages"][-1]["content"]
+
+
+async def test_when_nothing_matches_the_visitor_sees_no_results_not_unknown_values(live, configured):  # noqa: F811
+    http, _, token, _ = live
+    for _ in range(2):
+        configured.plan(
+            "SELECT SUM(net_qty) AS qty, MAX(product_name) AS top FROM v_sales_lines"
+            " WHERE ar(product_name) LIKE '%' || ar('زعفران') || '%'",
+            answer="بعنا {qty} وأكثرها {top}.",
+            columns=[{"name": "qty", "label": "الكمية", "kind": "quantity"}, {"name": "top", "label": "الأكثر", "kind": "text"}],
+        )
+    body = (await ask(http, token, "كم بعنا زعفران؟")).json()
+    assert (body["rows"], body["answer"]) == ([], None)
+    assert len(configured.requests) == 2, "corrected once, then the empty answer is accepted"
+
+
+async def test_a_real_zero_is_an_answer_and_needs_no_correction(live, configured):  # noqa: F811
+    http, _, token, _ = live
+    configured.plan(
+        "SELECT COUNT(DISTINCT invoice_id) AS n FROM v_sales_lines WHERE ar(product_name) LIKE '%' || ar('زعفران') || '%'",
+        answer="{n} فاتورة.", columns=[{"name": "n", "label": "الفواتير", "kind": "count"}],
+    )
+    body = (await ask(http, token, "كم فاتورة فيها زعفران؟")).json()
+    assert body["answer"] == "0 فاتورة."
+    assert len(configured.requests) == 1
