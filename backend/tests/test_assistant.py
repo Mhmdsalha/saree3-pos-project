@@ -471,3 +471,18 @@ async def test_a_real_zero_is_an_answer_and_needs_no_correction(live, configured
     body = (await ask(http, token, "كم فاتورة فيها زعفران؟")).json()
     assert body["answer"] == "0 فاتورة."
     assert len(configured.requests) == 1
+
+
+@pytest.mark.parametrize("use_relay", [False, True])
+async def test_a_reply_groq_rejects_for_its_shape_is_retried_once(live, service, monkeypatch, use_relay):  # noqa: F811
+    http, _, token, _ = live
+    monkeypatch.setenv(*(("AI_RELAY_URL", RELAY) if use_relay else ("GROQ_API_KEY", KEY)))
+    rejected = {"error": {"message": "Failed to validate JSON", "type": "invalid_request_error", "code": "json_validate_failed"}}
+    service.replies.append(httpx.Response(400, json=rejected))
+    service.plan("SELECT COUNT(*) AS n FROM v_stock", answer="{n} منتج.", columns=[{"name": "n", "label": "العدد", "kind": "count"}])
+    response = await ask(http, token, "كم منتج عندي؟")
+    assert (response.status_code, len(service.requests)) == (200, 2)
+
+    service.replies += [httpx.Response(400, json=rejected), httpx.Response(400, json=rejected)]
+    assert (await ask(http, token, "كم صنف عندي؟")).status_code == 502
+    assert len(service.requests) == 4, "only one retry"

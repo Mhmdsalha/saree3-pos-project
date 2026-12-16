@@ -171,6 +171,16 @@ def _retry_after(response: httpx.Response) -> float:
         return 0.0
 
 
+def _error_code(response: httpx.Response) -> str:
+    """رمز الخطأ فقط، لا نص الرد: قد يكرر السؤال."""
+    try:
+        error = response.json().get("error")
+        code = error.get("code") if isinstance(error, dict) else error
+        return str(code)[:40] if code else "-"
+    except (ValueError, AttributeError):
+        return "-"
+
+
 def _relay_error(response: httpx.Response) -> AssistantError:
     scope = response.headers.get("x-relay-limit")
     if scope == "device":
@@ -179,7 +189,7 @@ def _relay_error(response: httpx.Response) -> AssistantError:
         return AssistantError(429, "انتهت أسئلة التجربة المجانية لهذا اليوم، وتتجدد غداً. الأسئلة الجاهزة تعمل دائماً.")
     if response.status_code == 429:
         return AssistantError(429, "الخدمة مشغولة الآن. جرّب بعد دقيقة، أو استخدم الأسئلة الجاهزة.")
-    logger.warning("وسيط الـ AI أعاد %s", response.status_code)
+    logger.warning("وسيط الـ AI أعاد %s (%s)", response.status_code, _error_code(response))
     return AssistantError(502, "خدمة الأسئلة المكتوبة غير متاحة الآن. الأسئلة الجاهزة تعمل دونها.")
 
 
@@ -195,14 +205,24 @@ def _provider_error(response: httpx.Response, settings: AiSettings) -> Assistant
     if response.status_code == 404:
         return AssistantError(502, "نموذج الذكاء الاصطناعي لم يعد متاحاً. حدّد غيره في AI_MODEL داخل ملف .env على السيرفر.")
     # جسم الرد قد يكرر السؤال، فلا يُسجَّل
-    logger.warning("خدمة الـ AI أعادت %s", response.status_code)
+    logger.warning("خدمة الـ AI أعادت %s (%s)", response.status_code, _error_code(response))
     return AssistantError(502, "تعذر الحصول على رد من خدمة الذكاء الاصطناعي. جرّب مرة أخرى أو غيّر صياغة السؤال.")
+
+
+def _invalid_generation(response: httpx.Response) -> bool:
+    """Groq يرفض أحياناً رد النموذج لأنه خالف شكل JSON المطلوب. المحاولة الثانية تنجح غالباً."""
+    return response.status_code == 400 and any(
+        code in response.text for code in ("json_validate_failed", "failed_generation")
+    )
 
 
 async def _post(settings: AiSettings, body: dict) -> httpx.Response:
     response = await _post_once(settings, body)
     if response.status_code == 429 and 0 < (seconds := _retry_after(response)) <= _MAX_WAIT_SECONDS:
         await asyncio.sleep(seconds + 0.5)
+        response = await _post_once(settings, body)
+    elif _invalid_generation(response):
+        logger.info("رد النموذج خالف شكل JSON؛ إعادة المحاولة مرة")
         response = await _post_once(settings, body)
     return response
 
