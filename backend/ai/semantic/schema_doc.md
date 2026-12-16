@@ -12,6 +12,16 @@
 - **Hour of day:** `local_hour(created_at_utc)` gives the store's local hour (0 to 23). Never use `strftime('%H')` on a UTC column.
 - `weekday`: 0 = Sunday … 5 = Friday, 6 = Saturday. "This week" means Saturday through Friday.
 - **"Today":** use the parameter `:today`, the store's local date. `'now'` and `CURRENT_DATE` are UTC and are rejected.
+- **Periods are given as parameters** (local dates, `YYYY-MM-DD`). Use them instead of computing week or month starts:
+  `:yesterday`, `:week_start` (this Saturday), `:last_week_start` and `:last_week_end`, `:month_start`,
+  `:last_month_start` and `:last_month_end`, `:year_start`. This week: `sold_date BETWEEN :week_start AND :today`.
+  Last week: `sold_date BETWEEN :last_week_start AND :last_week_end`. Never use `strftime('%w')` arithmetic for this.
+- **Dialects:** questions are often in spoken Arabic (Levantine, Gulf, Egyptian) and with spelling mistakes. Read them by
+  meaning: شو / ايش / إيش / وش / ايه = what; قديش / أديش / كام / كم = how much or how many; وين = where; مين = who;
+  ليش = why; هالشهر / هذا الشهر = this month; هالأسبوع / هالجمعة = this week; اليوم / هاليوم = today;
+  مبارح / امبارح / أمس = yesterday; الشهر الماضي / الشهر اللي فات / الشهر الفائت = last month; بعنا / بعت / انباع = sold;
+  رجّعوا / مرتجع = returned; زباين / زبائن = customers; مصاري / فلوس = money; دين / ديون / عليه = unpaid debt;
+  أكثر / أكتر / اكثر = most; أقل / أقلّ = least; خلص / نفد / مخلص = out of stock. Never refuse a question only because of its wording.
 - **Names:** people write Arabic names in several ways. Compare every product, category, supplier, customer or cashier name
   with `ar()` on both sides, never with a plain `=`: `ar(category) LIKE '%' || ar('المشروبات') || '%'`.
 - **Kinds of products** (قهوة، رز، حليب، دجاج) are usually words in `product_name`; categories are broad groups such as drinks or
@@ -95,7 +105,7 @@ supplier_invoice_number, supplier_id, supplier_name, product_id, product_name, q
 ```sql
 -- Top 10 products this month (:today is the store's local date)
 SELECT product_name, SUM(qty) AS qty, ROUND(SUM(line_total), 2) AS revenue
-FROM v_sales_lines WHERE sold_date >= date(:today, 'start of month')
+FROM v_sales_lines WHERE sold_date BETWEEN :month_start AND :today
 GROUP BY product_id, product_name ORDER BY revenue DESC LIMIT 10;
 
 -- Products that run out within 7 days at the average of the last 28 days

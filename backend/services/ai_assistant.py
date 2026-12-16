@@ -282,7 +282,8 @@ async def _ask_model(settings: AiSettings, database: str, question: str, today: 
         {"role": "system", "content": system_prompt()},
         {"role": "user", "content": f"Today is {today.isoformat()} ({_WEEKDAYS[today.weekday()]}).\nQuestion: {question}"},
     ]
-    for attempt in (1, 2):
+    # محاولتان للتصحيح: أخطاء SQL تُعاد إلى النموذج مع رسالة الخطأ
+    for attempt in (1, 2, 3):
         content, plan, answerable = await _complete(settings, messages)
         if not answerable:
             return Outcome(plan, None, "model")

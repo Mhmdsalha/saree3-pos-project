@@ -115,14 +115,9 @@ function AnswerCard({ answer }: { answer: AssistantAnswer }) {
       {answer.truncated ? (
         <p className="text-sm text-[var(--text-muted)]">تظهر أول {answer.rows.length} نتيجة فقط. حدّد السؤال أكثر لترى الباقي.</p>
       ) : null}
-      <details className="text-sm leading-7 text-[var(--text-muted)]">
-        <summary className="cursor-pointer font-bold">كيف حُسبت؟</summary>
-        <p className="mt-2">{answer.explanation}</p>
-        {answer.source === 'model' ? <p>كتب الاستعلام نموذج ذكاء اصطناعي وقد يخطئ، فتأكد منه قبل قرار مهم.</p> : null}
-        <pre dir="ltr" className="mt-2 overflow-x-auto whitespace-pre-wrap rounded-2xl bg-[var(--muted)] p-4 text-left text-xs leading-6">
-          {answer.sql}
-        </pre>
-      </details>
+      {answer.source === 'model' ? (
+        <p className="text-xs text-[var(--text-muted)]">إجابة من نموذج ذكاء اصطناعي وقد يخطئ، فتأكد منها قبل قرار مهم.</p>
+      ) : null}
     </Card>
   )
 }

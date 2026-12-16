@@ -18,7 +18,7 @@ import time
 import unicodedata
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, timedelta, datetime
 from pathlib import Path
 
 from services.timezone_service import to_local
@@ -138,6 +138,28 @@ def _guard(allowed: set[tuple[str, str]]):
     return authorize
 
 
+def date_parameters(today: date) -> dict[str, str]:
+    """حدود الفترات الشائعة محسوبة هنا، لا يكتبها النموذج: حساب بداية الأسبوع في SQL كان أكثر أخطائه.
+
+    الأسبوع من السبت إلى الجمعة.
+    """
+    week_start = today - timedelta(days=(today.weekday() - 5) % 7)
+    month_start = today.replace(day=1)
+    last_month_end = month_start - timedelta(days=1)
+    values = {
+        "today": today,
+        "yesterday": today - timedelta(days=1),
+        "week_start": week_start,
+        "last_week_start": week_start - timedelta(days=7),
+        "last_week_end": week_start - timedelta(days=1),
+        "month_start": month_start,
+        "last_month_start": last_month_end.replace(day=1),
+        "last_month_end": last_month_end,
+        "year_start": today.replace(month=1, day=1),
+    }
+    return {name: value.isoformat() for name, value in values.items()}
+
+
 def run_query(database: str | Path, sql: str, today: date) -> QueryResult:
     """ينفّذ استعلام قراءة واحداً. دالة متزامنة: تُستدعى عبر asyncio.to_thread."""
     sql = sql.strip().rstrip(";").strip()
@@ -156,7 +178,7 @@ def run_query(database: str | Path, sql: str, today: date) -> QueryResult:
         deadline = time.monotonic() + TIMEOUT_SECONDS
         connection.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
         try:
-            cursor = connection.execute(sql, {"today": today.isoformat()})
+            cursor = connection.execute(sql, date_parameters(today))
             rows = cursor.fetchmany(MAX_ROWS + 1)
         except sqlite3.Error as exc:
             if "interrupted" in str(exc):
