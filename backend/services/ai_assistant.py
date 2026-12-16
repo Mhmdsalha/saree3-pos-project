@@ -97,6 +97,23 @@ _PLAIN_ARABIC_MATCH = re.compile(r"(?:=|<>|!=|\bin\s*\(|\blike)\s*'[^']*[\u0621-
 # عمود بلا ar() مقابل نص موحّد الكتابة
 _ONE_SIDED_MATCH = re.compile(r"\w\s*(?:=|\blike)\s*(?:'%'\s*\|\|\s*)?ar\s*\(", re.IGNORECASE)
 _UNPAID = re.compile(r"\bis_paid\s*=\s*0", re.IGNORECASE)
+# فلتر باسم: عمود نصي موحّد بـ ar() ثم LIKE
+_NAME_FILTER = re.compile(r"\bar\s*\(\s*[\w.]+\s*\)\s*like", re.IGNORECASE)
+_NOTHING_MATCHED = (
+    "The query ran but matched nothing. Check the name filter: a kind of product (coffee, rice, milk) is usually a word "
+    "in product_name, while category holds broad groups. Match (ar(product_name) LIKE ... OR ar(category) LIKE ...). "
+    "If nothing really matches in that period, reply with the same JSON."
+)
+
+
+def found_nothing(result: QueryResult) -> bool:
+    """لا صفوف، أو صفوف كلها فارغة: SUM على لا شيء يعطي صفاً واحداً من NULL."""
+    return all(value is None for row in result.rows for value in row)
+
+
+def _without_empty_rows(result: QueryResult) -> QueryResult:
+    # صف من NULL ليس إجابة: يظهر للمستخدم "لا توجد نتائج" بدل "غير محدد"
+    return QueryResult(result.columns, [], result.truncated) if result.rows and found_nothing(result) else result
 
 
 def _likely_mistake(sql: str) -> str | None:
@@ -252,7 +269,11 @@ async def _ask_model(settings: AiSettings, database: str, question: str, today: 
         try:
             if attempt == 1 and (mistake := _likely_mistake(plan.sql)):
                 raise QueryError(mistake)
-            return Outcome(plan, await asyncio.to_thread(run_query, database, plan.sql, today), "model")
+            result = await asyncio.to_thread(run_query, database, plan.sql, today)
+            # نتيجة فارغة مع فلتر بالاسم غالباً فلتر في العمود الخطأ (قهوة في الفئة بدل اسم المنتج)
+            if attempt == 1 and found_nothing(result) and _NAME_FILTER.search(plan.sql):
+                raise QueryError(_NOTHING_MATCHED)
+            return Outcome(plan, _without_empty_rows(result), "model")
         except QueryError as exc:
             logger.info("استعلام مرفوض (محاولة %s): %s", attempt, exc)
             messages += [
@@ -266,14 +287,14 @@ async def answer(question: str, *, database: str, today: date, settings: AiSetti
     key = _question_key(question)
     ready = _READY.get(key)
     if ready:
-        return Outcome(ready, await asyncio.to_thread(run_query, database, ready.sql, today), "ready")
+        return Outcome(ready, _without_empty_rows(await asyncio.to_thread(run_query, database, ready.sql, today)), "ready")
     if settings is None:
         raise AssistantError(409, "الأسئلة المكتوبة غير مفعّلة على هذا السيرفر. استخدم الأسئلة الجاهزة.")
 
     # السؤال نفسه في اليوم نفسه لا يستهلك من الحد مرتين، والأرقام تُقرأ من جديد كل مرة
     cache_key = (settings.provider.label, settings.model, today, key)
     if cached := _cache.get(cache_key):
-        return Outcome(cached, await asyncio.to_thread(run_query, database, cached.sql, today), "model")
+        return Outcome(cached, _without_empty_rows(await asyncio.to_thread(run_query, database, cached.sql, today)), "model")
     outcome = await _ask_model(settings, database, question, today)
     if outcome.result is not None:
         _cache[cache_key] = outcome.plan
