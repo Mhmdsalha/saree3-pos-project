@@ -13,15 +13,17 @@ SIDECAR_ENV_KEYS = {
     "TELEGRAM_BOT_USERNAME",
     "FLOWPOS_DEFAULT_TELEGRAM_BOT_USERNAME",
     "ENABLE_TELEGRAM_POLLING",
+    "AI_MODEL",
 }
-# توكن البوت سرّ: أي شخص معه المثبّت يستطيع استخراجه منه. لا يُضمَّن إلا بطلب صريح
-# (FLOWPOS_EMBED_TELEGRAM_TOKEN=1)؛ الأصح وضعه في config/flowpos.env على كل جهاز.
-SECRET_KEYS = {"TELEGRAM_BOT_TOKEN"}
+# مفاتيح سرية: أي شخص معه المثبّت يستطيع استخراجها منه. لا تُضمَّن إلا بطلب صريح
+# (FLOWPOS_EMBED_SECRETS=1)، مثلاً لنسخة عرض تُثبَّت على أجهزتك فقط.
+# البديل لكل جهاز: config/flowpos.env في مجلد بيانات النسخة المثبّتة.
+SECRET_KEYS = {"TELEGRAM_BOT_TOKEN", "GROQ_API_KEY", "GEMINI_API_KEY"}
 
 
 def allowed_keys() -> set[str]:
-    if os.environ.get("FLOWPOS_EMBED_TELEGRAM_TOKEN", "").strip() == "1":
-        print("WARNING: embedding TELEGRAM_BOT_TOKEN; anyone with this installer can read it.")
+    if os.environ.get("FLOWPOS_EMBED_SECRETS", "").strip() == "1":
+        print("WARNING: embedding " + ", ".join(sorted(SECRET_KEYS)) + "; anyone with this installer can read them.")
         return SIDECAR_ENV_KEYS | SECRET_KEYS
     return set(SIDECAR_ENV_KEYS)
 

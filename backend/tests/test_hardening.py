@@ -572,7 +572,7 @@ def test_installed_app_reads_secrets_from_its_config_folder(tmp_path, monkeypatc
     assert os.environ.pop("FLOWPOS_TEST_ONLY_VALUE") == "from-config"
 
 
-def test_installer_build_leaves_the_bot_token_out_unless_asked(tmp_path, monkeypatch):
+def test_installer_build_leaves_secrets_out_unless_asked(tmp_path, monkeypatch):
     import importlib.util
     from pathlib import Path
 
@@ -583,11 +583,12 @@ def test_installer_build_leaves_the_bot_token_out_unless_asked(tmp_path, monkeyp
 
     source = tmp_path / ".env"
     source.write_text("TELEGRAM_BOT_TOKEN=secret-token\nENABLE_TELEGRAM_POLLING=true\nGROQ_API_KEY=k\n", encoding="utf-8")
-    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
-    monkeypatch.delenv("FLOWPOS_EMBED_TELEGRAM_TOKEN", raising=False)
+    for name in ("TELEGRAM_BOT_TOKEN", "GROQ_API_KEY", "GEMINI_API_KEY", "FLOWPOS_EMBED_SECRETS"):
+        monkeypatch.delenv(name, raising=False)
     bundled = build.build_sanitized_runtime_env(source, tmp_path / "out").read_text(encoding="utf-8")
     assert "secret-token" not in bundled and "GROQ" not in bundled
     assert "ENABLE_TELEGRAM_POLLING=true" in bundled
 
-    monkeypatch.setenv("FLOWPOS_EMBED_TELEGRAM_TOKEN", "1")
-    assert "secret-token" in build.build_sanitized_runtime_env(source, tmp_path / "out2").read_text(encoding="utf-8")
+    monkeypatch.setenv("FLOWPOS_EMBED_SECRETS", "1")
+    embedded = build.build_sanitized_runtime_env(source, tmp_path / "out2").read_text(encoding="utf-8")
+    assert "TELEGRAM_BOT_TOKEN=secret-token" in embedded and "GROQ_API_KEY=k" in embedded
