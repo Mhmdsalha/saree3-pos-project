@@ -32,7 +32,7 @@ def reset_login_rate_limit_state():
 @pytest.fixture(autouse=True)
 def no_real_ai_key(monkeypatch):
     """مفتاح المطور في .env لا تستعمله الاختبارات."""
-    for name in ("GROQ_API_KEY", "GEMINI_API_KEY", "AI_MODEL"):
+    for name in ("GROQ_API_KEY", "GEMINI_API_KEY", "AI_MODEL", "AI_RELAY_URL"):
         monkeypatch.delenv(name, raising=False)
 
 

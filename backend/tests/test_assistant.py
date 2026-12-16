@@ -372,3 +372,57 @@ async def test_only_the_admin_can_ask(live, service):  # noqa: F811
     for token in tokens:
         assert (await ask(http, token, "كم بعت اليوم؟")).status_code == 403
         assert (await http.get("/assistant/status", headers=auth(token))).status_code == 403
+
+
+RELAY = "https://relay.example.workers.dev"
+
+
+@pytest.fixture
+def relayed(service, monkeypatch):
+    monkeypatch.setenv("AI_RELAY_URL", RELAY + "/")
+    monkeypatch.setenv("FLOWPOS_INSTALLATION_ID", "install-1234")
+    return service
+
+
+async def test_without_a_key_the_relay_answers_and_sees_no_installation_id(live, relayed):  # noqa: F811
+    http, _, token, _ = live
+    status = (await http.get("/assistant/status", headers=auth(token))).json()
+    assert status["provider"] == ai_settings.RELAY_LABEL
+    relayed.plan("SELECT COUNT(*) AS n FROM v_stock", answer="{n}")
+    response = await ask(http, token, "كم منتج عندي؟")
+    assert response.status_code == 200
+
+    [request] = relayed.requests
+    assert request.url == RELAY + "/v1/chat/completions"
+    device = request.headers["authorization"].removeprefix("Bearer ")
+    assert len(device) == 32 and "install-1234" not in request.content.decode() + device
+    assert device == ai_settings.device_id()
+    assert json.loads(request.content)["response_format"]["json_schema"]["name"] == "query_plan"
+
+
+def test_an_own_key_wins_over_the_relay_and_plain_http_is_refused(monkeypatch):
+    monkeypatch.setenv("AI_RELAY_URL", RELAY)
+    assert ai_settings.load().provider.relay
+    monkeypatch.setenv("GROQ_API_KEY", KEY)
+    assert ai_settings.load().provider.label == "Groq"
+    monkeypatch.delenv("GROQ_API_KEY")
+    monkeypatch.setenv("AI_RELAY_URL", "http://relay.example.com")
+    assert ai_settings.load() is None
+    monkeypatch.setenv("AI_RELAY_URL", "http://127.0.0.1:8787")
+    assert ai_settings.load().provider.relay
+
+
+@pytest.mark.parametrize("reply, status, words", [
+    (httpx.Response(429, headers={"x-relay-limit": "device", "retry-after": "7200"}), 429, "لهذا الجهاز"),
+    (httpx.Response(429, headers={"x-relay-limit": "global", "retry-after": "7200"}), 429, "لهذا اليوم"),
+    (httpx.Response(502, json={"error": "relay_key_rejected"}), 502, "غير متاحة"),
+    (httpx.Response(401), 502, "غير متاحة"),
+])
+async def test_relay_limits_are_explained_to_the_visitor(live, relayed, reply, status, words):  # noqa: F811
+    http, _, token, _ = live
+    relayed.replies.append(reply)
+    response = await ask(http, token, "كم ربحت السنة الماضية؟")
+    assert response.status_code == status
+    assert words in response.json()["detail"]
+    assert ".env" not in response.json()["detail"]
+    assert len(relayed.requests) == 1, "a long relay wait is not retried"

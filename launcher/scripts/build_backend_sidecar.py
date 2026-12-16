@@ -14,6 +14,8 @@ SIDECAR_ENV_KEYS = {
     "FLOWPOS_DEFAULT_TELEGRAM_BOT_USERNAME",
     "ENABLE_TELEGRAM_POLLING",
     "AI_MODEL",
+    # عنوان الوسيط ليس سراً: المفتاح عنده، وكل جهاز محدود يومياً
+    "AI_RELAY_URL",
 }
 # مفاتيح سرية: أي شخص معه المثبّت يستطيع استخراجها منه. لا تُضمَّن إلا بطلب صريح
 # (FLOWPOS_EMBED_SECRETS=1)، مثلاً لنسخة عرض تُثبَّت على أجهزتك فقط.

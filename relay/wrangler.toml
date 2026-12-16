@@ -1,0 +1,18 @@
+name = "saree3-ai-relay"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+# عدّادات الاستخدام اليومية. أنشئ المساحة مرة واحدة بـ:
+#   npx wrangler kv namespace create USAGE
+# ثم ضع الـ id الذي يطبعه هنا.
+[[kv_namespaces]]
+binding = "USAGE"
+id = "PUT_THE_ID_FROM_THE_COMMAND_ABOVE_HERE"
+
+[vars]
+# بالترتيب: إن بلغ الأول حده في الدقيقة يُجرَّب التالي
+MODELS = "openai/gpt-oss-120b,openai/gpt-oss-20b"
+# الطلبات المسموحة يومياً (السؤال الواحد طلب أو اثنان). اترك جزءاً من حصة Groq لنفسك.
+DEVICE_DAILY_LIMIT = "20"
+IP_DAILY_LIMIT = "40"
+GLOBAL_DAILY_LIMIT = "70"

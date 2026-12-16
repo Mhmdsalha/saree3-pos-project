@@ -154,7 +154,21 @@ def _retry_after(response: httpx.Response) -> float:
         return 0.0
 
 
-def _provider_error(response: httpx.Response) -> AssistantError:
+def _relay_error(response: httpx.Response) -> AssistantError:
+    scope = response.headers.get("x-relay-limit")
+    if scope == "device":
+        return AssistantError(429, "انتهت أسئلة التجربة لهذا الجهاز اليوم، وتتجدد غداً. الأسئلة الجاهزة تعمل دائماً.")
+    if scope in ("ip", "global"):
+        return AssistantError(429, "انتهت أسئلة التجربة المجانية لهذا اليوم، وتتجدد غداً. الأسئلة الجاهزة تعمل دائماً.")
+    if response.status_code == 429:
+        return AssistantError(429, "الخدمة مشغولة الآن. جرّب بعد دقيقة، أو استخدم الأسئلة الجاهزة.")
+    logger.warning("وسيط الـ AI أعاد %s", response.status_code)
+    return AssistantError(502, "خدمة الأسئلة المكتوبة غير متاحة الآن. الأسئلة الجاهزة تعمل دونها.")
+
+
+def _provider_error(response: httpx.Response, settings: AiSettings) -> AssistantError:
+    if settings.provider.relay:
+        return _relay_error(response)
     if response.status_code in (401, 403):
         return AssistantError(400, "خدمة الذكاء الاصطناعي رفضت المفتاح. تأكد من قيمته في ملف .env على السيرفر. الأسئلة الجاهزة تعمل دونه.")
     if response.status_code == 429:
@@ -217,7 +231,7 @@ async def _complete(settings: AiSettings, messages: list[dict]) -> tuple[str, Pl
         },
     })
     if response.status_code != 200:
-        raise _provider_error(response)
+        raise _provider_error(response, settings)
     try:
         content, data = _parse(response)
         return content, _to_plan(data), data["answerable"]
