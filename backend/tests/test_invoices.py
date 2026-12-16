@@ -283,3 +283,26 @@ async def test_sync_offline_invoices_does_not_duplicate_existing_invoice(client,
 
     await db.refresh(p)
     assert float(p.stock) == 8.0
+
+
+async def test_invoice_list_summary_counts_every_matching_invoice_not_just_the_page(client, db, admin_token):
+    from datetime import date
+    from models import Invoice
+
+    def invoice(**kw):
+        values = dict(cashier_id=1, payment_method="cash", total=10, discount=0, final_total=10,
+                      is_paid=True, is_cancelled=False, returned_amount=0, business_date=date.today())
+        values.update(kw)
+        return Invoice(**values)
+
+    db.add_all([invoice() for _ in range(5)])
+    db.add_all([invoice(is_paid=False), invoice(is_paid=False)])
+    db.add(invoice(is_cancelled=True))
+    db.add(invoice(final_total=10, returned_amount=4))
+    await db.commit()
+
+    response = await client.get("/invoices?page=1&size=2", headers={"Authorization": f"Bearer {admin_token}"})
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["items"]) == 2
+    assert body["summary"] == {"invoices": 9, "paid": 6, "unpaid": 2, "cancelled": 1, "net": 76.0}

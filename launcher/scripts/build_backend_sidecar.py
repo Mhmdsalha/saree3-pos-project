@@ -10,11 +10,22 @@ from pathlib import Path
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
 SIDECAR_ENV_NAME = "flowpos-sidecar.env"
 SIDECAR_ENV_KEYS = {
-    "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_BOT_USERNAME",
     "FLOWPOS_DEFAULT_TELEGRAM_BOT_USERNAME",
     "ENABLE_TELEGRAM_POLLING",
+    "AI_MODEL",
 }
+# مفاتيح سرية: أي شخص معه المثبّت يستطيع استخراجها منه. لا تُضمَّن إلا بطلب صريح
+# (FLOWPOS_EMBED_SECRETS=1)، مثلاً لنسخة عرض تُثبَّت على أجهزتك فقط.
+# البديل لكل جهاز: config/flowpos.env في مجلد بيانات النسخة المثبّتة.
+SECRET_KEYS = {"TELEGRAM_BOT_TOKEN", "GROQ_API_KEY", "GEMINI_API_KEY"}
+
+
+def allowed_keys() -> set[str]:
+    if os.environ.get("FLOWPOS_EMBED_SECRETS", "").strip() == "1":
+        print("WARNING: embedding " + ", ".join(sorted(SECRET_KEYS)) + "; anyone with this installer can read them.")
+        return SIDECAR_ENV_KEYS | SECRET_KEYS
+    return set(SIDECAR_ENV_KEYS)
 
 
 def append_hidden_import(command: list[str], module_name: str) -> None:
@@ -30,6 +41,7 @@ def run(command: list[str], cwd: Path) -> None:
 
 
 def build_sanitized_runtime_env(source: Path, output_dir: Path) -> Path | None:
+    keys = allowed_keys()
     env_entries: dict[str, str] = {}
     if source.exists():
         for raw_line in source.read_text(encoding="utf-8").splitlines():
@@ -38,10 +50,10 @@ def build_sanitized_runtime_env(source: Path, output_dir: Path) -> Path | None:
                 continue
             key, value = line.split("=", 1)
             key = key.strip()
-            if key in SIDECAR_ENV_KEYS and value.strip():
+            if key in keys and value.strip():
                 env_entries[key] = value.strip()
 
-    for key in SIDECAR_ENV_KEYS:
+    for key in sorted(keys):
         value = os.environ.get(key, "").strip()
         if value and key not in env_entries:
             env_entries[key] = value

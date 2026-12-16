@@ -149,6 +149,14 @@ export type PaginatedInvoicesResponse = {
   pages: number
   has_next: boolean
   has_prev: boolean
+  /** محسوب على كل الفواتير المطابقة للفلتر، لا على الصفحة الحالية */
+  summary: {
+    invoices: number
+    paid: number
+    unpaid: number
+    cancelled: number
+    net: number
+  }
 }
 
 export type ProductCreatePayload = {

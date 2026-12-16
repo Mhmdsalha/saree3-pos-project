@@ -29,7 +29,7 @@
     "targets": "all",
     "windows": {
       "wix": {
-        "language": "en-US"
+        "language": "ar-SA"
       }
     },
     "externalBin": [
