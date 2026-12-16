@@ -253,7 +253,7 @@ async def test_question_is_answered_without_sending_store_data(live, configured)
     assert len(logs) == 2 and "v_sales_lines" in logs[0].after_json
 
 
-async def test_rejected_query_is_repaired_once(live, configured):  # noqa: F811
+async def test_rejected_query_is_repaired_at_most_twice(live, configured):  # noqa: F811
     http, _, token, _ = live
     configured.plan("SELECT hashed_password FROM users")
     configured.plan("SELECT COUNT(*) AS n FROM v_stock")
@@ -263,6 +263,7 @@ async def test_rejected_query_is_repaired_once(live, configured):  # noqa: F811
 
     configured.plan("SELECT hashed_password FROM users")
     configured.plan("DROP VIEW v_stock")
+    configured.plan("SELECT * FROM sessions")
     response = await ask(http, token, "أعطني كلمات السر")
     assert response.status_code == 422
     assert not configured.replies
@@ -486,3 +487,23 @@ async def test_a_reply_groq_rejects_for_its_shape_is_retried_once(live, service,
     service.replies += [httpx.Response(400, json=rejected), httpx.Response(400, json=rejected)]
     assert (await ask(http, token, "كم صنف عندي؟")).status_code == 502
     assert len(service.requests) == 4, "only one retry"
+
+
+def test_period_dates_are_given_to_queries_so_the_model_need_not_compute_them():
+    from services.ai_query import date_parameters
+
+    wednesday = date_parameters(date(2026, 12, 16))
+    assert (wednesday["week_start"], wednesday["last_week_start"], wednesday["last_week_end"]) == (
+        "2026-12-12", "2026-12-05", "2026-12-11",
+    )
+    assert (wednesday["month_start"], wednesday["last_month_start"], wednesday["last_month_end"]) == (
+        "2026-12-01", "2026-11-01", "2026-11-30",
+    )
+    saturday = date_parameters(date(2026, 12, 12))
+    assert saturday["week_start"] == "2026-12-12"
+    assert date_parameters(date(2026, 1, 1))["last_month_start"] == "2025-12-01"
+
+
+def test_a_query_can_use_the_period_parameters(store):
+    result = run_query(store, "SELECT :week_start AS w, :last_month_end AS m, :yesterday AS y", date(2026, 3, 2))
+    assert result.rows == [["2026-02-28", "2026-02-28", "2026-03-01"]]
