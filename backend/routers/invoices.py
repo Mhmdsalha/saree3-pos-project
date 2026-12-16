@@ -12,7 +12,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import and_, func, func as sqlfunc, select, update
+from sqlalchemy import and_, case, func, func as sqlfunc, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -210,7 +210,17 @@ async def get_invoices(
     opts = [selectinload(Invoice.items).selectinload(InvoiceItem.product), selectinload(Invoice.cashier)]
     conditions = svc_build_invoice_conditions(user, month, status, payment_method, cashier_id)
 
-    count_q = select(sqlfunc.count(Invoice.id))
+    live = Invoice.is_cancelled == False  # noqa: E712
+    remaining = Invoice.final_total - sqlfunc.coalesce(Invoice.returned_amount, 0)
+    net = case((remaining > 0, remaining), else_=0)
+    # بطاقات الملخص تُحسب على كل الفواتير المطابقة للفلتر، لا على الصفحة المعروضة فقط
+    count_q = select(
+        sqlfunc.count(Invoice.id),
+        sqlfunc.count(case((and_(live, Invoice.is_paid == True), 1))),  # noqa: E712
+        sqlfunc.count(case((and_(live, Invoice.is_paid == False), 1))),  # noqa: E712
+        sqlfunc.count(case((Invoice.is_cancelled == True, 1))),  # noqa: E712
+        sqlfunc.coalesce(sqlfunc.sum(case((live, net), else_=0)), 0),
+    )
     data_q  = select(Invoice).options(*opts).order_by(Invoice.created_at.desc())
 
     if conditions:
@@ -220,7 +230,7 @@ async def get_invoices(
         count_q = svc_apply_invoice_search(count_q, search)
         data_q  = svc_apply_invoice_search(data_q,  search)
 
-    total_count = (await db.execute(count_q)).scalar_one()
+    total_count, paid_count, unpaid_count, cancelled_count, net_sum = (await db.execute(count_q)).one()
     invoices    = (await db.execute(data_q.offset(offset).limit(size))).scalars().all()
 
     return {
@@ -231,6 +241,13 @@ async def get_invoices(
         "pages":    (total_count + size - 1) // size if total_count else 1,
         "has_next": page * size < total_count,
         "has_prev": page > 1,
+        "summary": {
+            "invoices": total_count,
+            "paid": paid_count,
+            "unpaid": unpaid_count,
+            "cancelled": cancelled_count,
+            "net": round(float(net_sum or 0), 2),
+        },
     }
 
 

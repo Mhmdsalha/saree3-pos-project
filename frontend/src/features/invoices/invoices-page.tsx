@@ -183,16 +183,8 @@ export function InvoicesPage() {
     return Array.from(map.entries())
   }, [invoicesQuery.data?.items])
 
-  const summary = useMemo(() => {
-    const items = invoicesQuery.data?.items ?? []
-    return {
-      invoices: invoicesQuery.data?.total ?? items.length,
-      paid: items.filter((item) => item.is_paid && !item.is_cancelled).length,
-      unpaid: items.filter((item) => !item.is_paid && !item.is_cancelled).length,
-      cancelled: items.filter((item) => item.is_cancelled).length,
-      net: items.reduce((sum, item) => sum + Number(item.net_total ?? item.final_total ?? 0), 0),
-    }
-  }, [invoicesQuery.data?.items, invoicesQuery.data?.total])
+  // الأرقام من السيرفر: تشمل كل الفواتير المطابقة للفلتر، لا الصفحة المعروضة فقط
+  const summary = invoicesQuery.data?.summary ?? { invoices: 0, paid: 0, unpaid: 0, cancelled: 0, net: 0 }
 
   const exportCsv = async () => {
     if (!isAdminView) return
