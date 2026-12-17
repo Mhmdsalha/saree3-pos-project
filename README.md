@@ -202,5 +202,5 @@ To re-measure the assistant on 61 questions with reference answers:
 ## Status
 
 All six roadmap phases are done: foundations, safe operations, AI-ready data, stock forecasting, anomaly detection and
-*Ask your data*. Version 1.0.0 is released. Not yet tested: a clean-machine install, a real Telegram bot, and Gemini with
-a real key. PostgreSQL is not supported (the AI views use SQLite functions). Details in [`docs/ROADMAP.md`](docs/ROADMAP.md).
+*Ask your data*. Version 1.0.1 is released. PostgreSQL is not supported (the AI views use SQLite functions).
+Details in [`docs/ROADMAP.md`](docs/ROADMAP.md).
